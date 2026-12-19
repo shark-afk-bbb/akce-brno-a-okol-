@@ -1,1 +1,21 @@
-{"updated": null, "sources": [], "events": [], "places": []}
+{
+ "updated": "2026-12-19T18:26:10+00:00",
+ "sources": [
+  {
+   "name": "Kudy z nudy – Brno a okolí",
+   "url": "https://www.kudyznudy.cz/kalendar-akci/jihomoravsky-kraj/brno-a-okoli?stranka=1",
+   "events": 0,
+   "places": 0,
+   "error": null
+  },
+  {
+   "name": "Kudy z nudy – Jihomoravský kraj",
+   "url": "https://www.kudyznudy.cz/kalendar-akci/jihomoravsky-kraj?stranka=1",
+   "events": 0,
+   "places": 0,
+   "error": null
+  }
+ ],
+ "events": [],
+ "places": []
+}
