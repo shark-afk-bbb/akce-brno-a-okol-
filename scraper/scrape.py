@@ -123,6 +123,9 @@ def html_text(soup: BeautifulSoup, base: str) -> str:
     return re.sub(r"\n\s*\n+", "\n", text).strip()
 
 
+LINK_LABEL: dict[str, str] = {}  # adresa PDF/obrázku -> text odkazu nebo popisek
+
+
 def find_pdfs(soup: BeautifulSoup, base: str, src: dict) -> list[str]:
     """Odkazy na PDF, které vypadají jako program, plakát, zpravodaj, ceník…"""
     match = src.get("pdf_match")
@@ -136,6 +139,7 @@ def find_pdfs(soup: BeautifulSoup, base: str, src: dict) -> list[str]:
         label = a.get_text(" ", strip=True) + " " + h
         if (match and match in h) or (not match and (src.get("all_pdfs") or HINT.search(label))):
             links.append(h)
+            LINK_LABEL[h] = a.get_text(" ", strip=True)[:150]
     return links[: int(src.get("max_pdfs", MAX_PDFS))]
 
 
@@ -195,6 +199,7 @@ def find_images(soup: BeautifulSoup, base: str, src: dict) -> list[str]:
     for h, label in cands:
         if h not in out and (src.get("images") is True or HINT.search(label + " " + h)):
             out.append(h)
+            LINK_LABEL[h] = label.strip()[:150]
     return out[: int(src.get("max_images", MAX_IMAGES))]
 
 
@@ -262,12 +267,13 @@ USED: set[str] = set()
 EMPTY = {"events": [], "places": []}
 
 
-def prompt_for(what: str, src: dict) -> str:
+def prompt_for(what: str, src: dict, context: str = "") -> str:
     town = src.get("town")
     town_rule = (f"Když akce nebo místo obec neuvádí, je to obec {town}." if town
                  else "Když obec nelze zjistit, dej town, lat i lon null.")
     return f"""Jsi pečlivý pomocník, který z podkladů vytahuje akce a místa pro volný čas. Dnes je {TODAY.isoformat()}.
 Zdroj: {src['name']} ({src.get('url') or 'soubor'}). Podklad: {what}.
+{("Souvislosti k podkladu: " + context) if context else ""}
 
 Vrať POUZE JSON objekt (žádný další text) {{"events":[...],"places":[...]}}.
 
@@ -278,11 +284,16 @@ places = zařízení s otvírací dobou (bazén, sauna, lezecká stěna, sportov
 {{"name":"název","category":"jedna z: {', '.join(PLACE_CATS)}","town":"obec","address":"adresa nebo null","lat":číslo nebo null,"lon":číslo nebo null,"hours":{{"po":"9:00–21:00","ut":"…","st":"…","ct":"…","pa":"…","so":"…","ne":"…"}},"closures":[{{"from":"YYYY-MM-DD","to":"YYYY-MM-DD","note":"důvod"}}],"note":"max 160 znaků: co tam jde dělat, omezení, sezóna","price":"stručně ceny nebo null","url":"odkaz nebo null"}}
 V hours použij "zavřeno" pro zavřený den, víc časových úseků odděl čárkou, neznámý den dej null.
 
-Pravidla: Když chybí rok, použij nejbližší budoucí výskyt vůči dnešku. lat/lon jsou přibližné souřadnice místa či obce (WGS84). {town_rule} Brněnské městské části piš jako town (např. Brno-Líšeň). Opakované akce rozepiš do jednotlivých termínů (nejvýš 20 na akci), u kina každé promítání (nejvýš 60 celkem). Nic si nevymýšlej; čti pozorně i text na obrázcích a plakátech. Když nic nenajdeš, vrať {{"events":[],"places":[]}}."""
+Jak určit datum (důležité):
+- Datum hledej všude: v nadpisu, v textu, v patičce plakátu, ve slovních tvarech („v sobotu 14. prosince“, „o víkendu 3.–4. 1.“, „14/12“), i v souvislostech výše (text odkazu, název souboru, název stránky).
+- Chybí-li rok, vezmi ho z názvu souboru, textu odkazu nebo data zveřejnění; jinak použij nejbližší budoucí výskyt vůči dnešku. Sedí-li uvedený den v týdnu jen k jednomu roku, použij ten.
+- Je-li uveden jen den v týdnu („každou středu“, „v pátek“), rozepiš nejbližší termíny jen tehdy, když je jasné období (měsíc, sezóna); jinak akci vynech.
+- Vícedenní akce má date_start a date_end. Datum, které jen tipuješ, nepiš – takovou akci vynech.
+Další pravidla: lat/lon jsou přibližné souřadnice místa či obce (WGS84). {town_rule} Brněnské městské části piš jako town (např. Brno-Líšeň). Opakované akce rozepiš do jednotlivých termínů (nejvýš 20 na akci), u kina každé promítání (nejvýš 60 celkem). Nic si nevymýšlej; čti pozorně i text na obrázcích a plakátech. Když nic nenajdeš, vrať {{"events":[],"places":[]}}."""
 
 
-def ask(blocks: list[dict], what: str, src: dict, material: bytes) -> dict:
-    key = hashlib.sha256(MODEL.encode() + str(src.get("town")).encode() + material).hexdigest()[:24]
+def ask(blocks: list[dict], what: str, src: dict, material: bytes, context: str = "") -> dict:
+    key = hashlib.sha256(MODEL.encode() + str(src.get("town")).encode() + context.encode() + material).hexdigest()[:24]
     USED.add(key)
     if key in CACHE:
         return CACHE[key]["r"]
@@ -295,7 +306,7 @@ def ask(blocks: list[dict], what: str, src: dict, material: bytes) -> dict:
     for attempt in range(3):
         try:
             msg = c.messages.create(model=MODEL, max_tokens=12000, messages=[{
-                "role": "user", "content": blocks + [{"type": "text", "text": prompt_for(what, src)}]}])
+                "role": "user", "content": blocks + [{"type": "text", "text": prompt_for(what, src, context)}]}])
             break
         except Exception as e:
             log(f"   ! Claude chyba: {str(e)[:200]}")
@@ -325,7 +336,7 @@ def read_text(text: str, src: dict, what: str) -> dict:
     return out
 
 
-def read_pdf(data: bytes, src: dict, name: str) -> dict:
+def read_pdf(data: bytes, src: dict, name: str, context: str = "") -> dict:
     """PDF jde Claudovi celé – přečte i naskenované stránky. Velké PDF jen jako text."""
     try:
         pages = len(PdfReader(io.BytesIO(data)).pages)
@@ -334,18 +345,18 @@ def read_pdf(data: bytes, src: dict, name: str) -> dict:
     if len(data) < 30_000_000 and 0 < pages <= 90:
         block = {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
                                                 "data": base64.b64encode(data).decode()}}
-        return ask([block], f"PDF {name}", src, data)
+        return ask([block], f"PDF {name}", src, data, context)
     text = "\n\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages)
-    return read_text(text, src, f"text z PDF {name}")
+    return read_text(f"[{context}]\n" + text if context else text, src, f"text z PDF {name}")
 
 
-def read_image(data: bytes, src: dict, name: str) -> dict:
+def read_image(data: bytes, src: dict, name: str, context: str = "") -> dict:
     mime = img_mime(data)
     if not mime or len(data) > 4_800_000 or len(data) < 15_000:  # malé = ikonky, velké = limit API
         return dict(events=[], places=[])
     block = {"type": "image", "source": {"type": "base64", "media_type": mime,
                                          "data": base64.b64encode(data).decode()}}
-    return ask([block], f"obrázek {name}", src, data)
+    return ask([block], f"obrázek {name}", src, data, context)
 
 
 # ---------- úklid ----------
@@ -424,6 +435,26 @@ def merge(a: dict, b: dict):
     a["places"] += b.get("places", [])
 
 
+def file_context(file_url: str, r: requests.Response, page_url: str = "", page_title: str = "") -> str:
+    """Co víme o PDF/obrázku mimo jeho obsah – pomáhá určit datum a místo."""
+    parts = [f"název souboru „{urlparse(file_url).path.rsplit('/', 1)[-1]}“"]
+    if LINK_LABEL.get(file_url):
+        parts.append(f"text odkazu „{LINK_LABEL[file_url]}“")
+    if page_title:
+        parts.append(f"odkázáno ze stránky „{page_title}“ ({page_url})")
+    if r.headers.get("last-modified"):
+        parts.append(f"soubor naposledy změněn {r.headers['last-modified']}")
+    if r.content[:4] == b"%PDF":
+        try:
+            meta = PdfReader(io.BytesIO(r.content)).metadata or {}
+            d = str(meta.get("/CreationDate") or "")
+            if re.match(r"D:\d{8}", d):
+                parts.append(f"PDF vytvořeno {d[2:6]}-{d[6:8]}-{d[8:10]}")
+        except Exception:
+            pass
+    return "; ".join(parts)
+
+
 def read_page(url: str, src: dict, depth: int, seen: set) -> tuple[dict, list[str]]:
     """Přečte jednu stránku (i s jejími PDF a plakáty). Vrátí nalezené akce/místa
     a odkazy typu „Akce“ / „Kalendář akcí“, kam se dá jít dál."""
@@ -432,12 +463,13 @@ def read_page(url: str, src: dict, depth: int, seen: set) -> tuple[dict, list[st
     k = kind_of(r.content, r.headers.get("content-type", ""), url)
     name = urlparse(url).path.rsplit("/", 1)[-1] or url
     if k == "pdf":
-        return read_pdf(r.content, src, name), []
+        return read_pdf(r.content, src, name, file_context(url, r)), []
     if k == "image":
-        return read_image(r.content, src, name), []
+        return read_image(r.content, src, name, file_context(url, r)), []
     if not r.encoding or r.encoding.lower() == "iso-8859-1":
         r.encoding = r.apparent_encoding
     soup = BeautifulSoup(r.text, "html.parser")
+    title = (soup.title.get_text(" ", strip=True) if soup.title else "")[:120]
     out["events"] += jsonld_events(soup, url)
     # stejné PDF / plakát / položka menu bývá na každé stránce webu – číst jen jednou
     pdfs = [p for p in find_pdfs(soup, url, src) if p not in seen]
@@ -451,12 +483,14 @@ def read_page(url: str, src: dict, depth: int, seen: set) -> tuple[dict, list[st
         merge(out, read_text(text, src, "text stránky" if depth == 0 else f"podstránka {name}"))
     for p in pdfs:
         try:
-            merge(out, read_pdf(fetch(p).content, src, p.rsplit("/", 1)[-1]))
+            rp = fetch(p)
+            merge(out, read_pdf(rp.content, src, p.rsplit("/", 1)[-1], file_context(p, rp, url, title)))
         except Exception as e:
             log(f"   ! PDF {p}: {e}")
     for i in imgs:
         try:
-            merge(out, read_image(fetch(i).content, src, urlparse(i).path.rsplit("/", 1)[-1]))
+            ri = fetch(i)
+            merge(out, read_image(ri.content, src, urlparse(i).path.rsplit("/", 1)[-1], file_context(i, ri, url, title)))
         except Exception as e:
             log(f"   ! obrázek {i}: {e}")
     if len(out["events"]) >= 5 and src.get("follow_links") is not True:
@@ -498,7 +532,9 @@ def run_source(src: dict) -> dict:
     if "file" in src:
         f: Path = src["file"]
         data = f.read_bytes()
-        return read_pdf(data, src, f.name) if f.suffix.lower() == ".pdf" else read_image(data, src, f.name)
+        ctx = f"název souboru „{f.name}“ (nahrán ručně do složky pdf/)"
+        return (read_pdf(data, src, f.name, ctx) if f.suffix.lower() == ".pdf"
+                else read_image(data, src, f.name, ctx))
     url = src["url"]
     pages = int(src.get("pages", 1)) if "{page}" in url else 1
     out = dict(events=[], places=[])
