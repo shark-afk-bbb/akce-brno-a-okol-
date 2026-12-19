@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Akce v Brně a okolí</title>
+<meta name="theme-color" content="#7a1236">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#140a0e);--ink:light-dark(#1b1016,#f4ebee);--mut:light-dark(#6d5a62,#b9a5ad);--wine:light-dark(#7a1236,#4d0b22);--acc:light-dark(#7a1236,#e8a33d);--gold:#e8a33d;--ok:light-dark(#1d6b3a,#6fd39a);--pan:light-dark(#f7eff2,#22131a);--line:light-dark(#e6d6dc,#3a2430)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Archivo,system-ui,sans-serif;line-height:1.1;margin:0}
+button,input,select,textarea{font:inherit;font-size:16px;color:inherit}
+input,select,textarea{min-height:44px;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:#fff;color:#1b1016}
+button{min-height:44px;padding:0 16px;border-radius:10px;cursor:pointer;font-weight:600;background:transparent;border:1px solid var(--line)}
+:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+.wrap{max-width:1240px;margin:0 auto;padding:0 16px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+header{background:var(--wine);color:#fff;padding:20px 0 16px;padding-top:max(20px,env(safe-area-inset-top))}
+header h1{font-size:clamp(30px,5vw,46px);font-weight:800}
+#upd{margin:4px 0 14px;color:#f3d9e2;font-size:14px}
+.tabs{display:flex;gap:6px;margin-bottom:14px}
+.tabs button{flex:0 1 auto;color:#fff;border-color:#ffffff55;font-size:17px}
+.tabs button.on{background:#fff;color:var(--wine);border-color:#fff}
+.f{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end}
+.f label{display:grid;gap:4px;font-size:13px;font-weight:600;color:#f3d9e2}
+.f input,.f select{border:0}
+.q{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.q button{color:#fff;border-color:#ffffff66}
+.q button.on{background:var(--gold);color:#1b1016;border-color:var(--gold)}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+ <h1>Akce v Brně a okolí</h1>
+ <p id="upd">Co se dá podniknout — akce, kina, bazény, sauny, stěny a areály.</p>
+ <div class="tabs" role="tablist"><button data-t="ev" class="on">Akce</button><button data-t="pl">Kam vyrazit</button></div>
+ <div class="f">
+  <label><span id="lfrom">Od</span> <input type="date" id="from"></label>
+  <label id="lto">Do <input type="date" id="to"></label>
+  <label>Střed oblasti <select id="center"></select></label>
+  <label>Okruh: <span id="rv"></span><input type="range" id="rad" min="2" max="150" step="1"></label>
+  <label>Kategorie <select id="cat"></select></label>
+  <label>Hledat <input type="search" id="q" placeholder="název, místo…"></label>
+ </div>
+ <div class="q" id="quick">
+  <button data-q="today">Dnes</button><button data-q="tom">Zítra</button><button data-q="wk">Víkend</button><button data-q="7">7 dní</button><button data-q="30">30 dní</button>
+ </div>
+</div></header>
+
+<style>
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,440px);gap:28px;padding-top:20px;padding-bottom:32px}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}#mapbox{order:-1}}
+#map{height:360px;border-radius:14px;border:1px solid var(--line);z-index:0}
+@media(min-width:901px){#mapbox{position:sticky;top:16px;align-self:start}#map{height:calc(100vh - 80px);max-height:720px}}
+#sum{color:var(--mut);margin:0 0 8px}
+.day{margin:22px 0 6px;font-size:22px;border-bottom:2px solid var(--wine);padding-bottom:6px}
+.it{display:grid;grid-template-columns:72px minmax(0,1fr);gap:12px;padding:14px 0;border-bottom:1px solid var(--line);cursor:pointer}
+.it:hover h3{text-decoration:underline}
+.t{font-family:Archivo,sans-serif;font-weight:800;font-size:18px;color:var(--acc)}
+.t small{display:block;font:600 12px Inter,sans-serif;color:var(--mut)}
+.t.open{color:var(--ok)}.t.shut{color:var(--mut)}
+.it h3{font-size:19px;margin-bottom:4px}.it h3 a{color:inherit}
+.m{font-size:14px;color:var(--mut);display:flex;flex-wrap:wrap;gap:2px 14px}
+.chip{font-size:13px;padding:1px 8px;border-radius:99px;background:var(--pan);border:1px solid var(--line);color:var(--ink)}
+.it p{margin:6px 0 0;font-size:15px}
+.week{font-size:13px;color:var(--mut);margin-top:6px;display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:0 12px}
+.week b{color:var(--ink);font-weight:600}
+.empty{background:var(--pan);border-radius:14px;padding:24px}
+</style>
+<main class="wrap">
+ <section><p id="sum" aria-live="polite">Načítám…</p><div id="list"></div></section>
+ <div id="mapbox"><div id="map" role="region" aria-label="Mapa"></div></div>
+</main>
+
+<style>
+#add{background:var(--pan);padding:28px 0 40px;border-top:1px solid var(--line)}
+#add h2{font-size:28px;margin-bottom:6px}
+#add>.wrap>p{color:var(--mut);margin:0 0 16px;max-width:70ch}
+.form{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) auto;gap:10px;align-items:end}
+@media(max-width:800px){.form{grid-template-columns:minmax(0,1fr)}}
+.form label{display:grid;gap:4px;font-size:13px;font-weight:600}
+.form textarea{min-height:44px;height:44px;resize:vertical}
+.go{background:var(--wine);color:#fff;border-color:var(--wine)}
+#amsg{font-size:14px;margin:10px 0 0;min-height:1.3em}
+.srcs{margin-top:22px;font-size:14px;display:grid;gap:6px}
+.srcs div{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+.srcs a{color:inherit}.srcs .err{color:#b3261e}
+.srcs button{min-height:32px;padding:0 10px;font-size:13px;margin-left:auto}
+</style>
+<section id="add"><div class="wrap">
+ <h2>Přidat web</h2>
+ <p>Vlož adresu webu — klidně jen úvodní stránku obce, kina, bazénu nebo stěny. Automat si na něm sám najde odkazy jako „Akce“, „Kalendář akcí“, „Kultura“ nebo „Otevírací doba“ a projde je i s PDF a plakáty. Může to být i odkaz přímo na PDF nebo obrázek. Otevře se GitHub s připraveným záznamem — jen ho potvrď tlačítkem <b>Submit / Create</b>. Automat web přidá a za pár minut tu uvidíš, co z něj vyčetl.</p>
+ <div class="form">
+  <label>Adresa (víc adres = každá na řádek) <textarea id="aurl" placeholder="https://…"></textarea></label>
+  <label>Název (nepovinné) <input id="aname" placeholder="např. Bazén Kraví hora"></label>
+  <label>Obec (když ji web neuvádí) <input id="atown" list="towns" placeholder="nepovinné"></label>
+  <button class="go" id="ago">Přidat web</button>
+ </div>
+ <p id="amsg" aria-live="polite"></p>
+ <h3 style="margin-top:24px;font-size:18px">Sledované zdroje</h3>
+ <div class="srcs" id="srcs"></div>
+</div></section>
+<datalist id="towns"></datalist>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+{
+// Kde je repozitář: na GitHub Pages se zjistí sám. Jinde doplň "ucet/repozitar".
+const REPO_OVERRIDE="";
+const EV_CATS=["hudba","divadlo","film","výstava","víno a gastro","trhy","sport","pro děti","festival","přednáška","ostatní"];
+const PL_CATS=["bazén","sauna a wellness","lezecká stěna","sportovní areál","fitness","kino","zábavní park","bowling a zábava","muzeum a galerie","zoo a příroda","jiné"];
+const DAYS=["neděle","pondělí","úterý","středa","čtvrtek","pátek","sobota"];
+const DK=["ne","po","ut","st","ct","pa","so"],DSHORT={po:"Po",ut:"Út",st:"St",ct:"Čt",pa:"Pá",so:"So",ne:"Ne"};
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const okUrl=u=>typeof u=="string"&&/^https?:\/\//.test(u);
+const pad=n=>String(n).padStart(2,"0");
+const iso=d=>d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());
+const addD=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x};
+const parseD=s=>{const[y,m,d]=s.split("-").map(Number);return new Date(y,m-1,d)};
+const norm=s=>String(s||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim();
+const km=(a,b,c,d)=>{const r=Math.PI/180,x=Math.sin((c-a)*r/2)**2+Math.cos(a*r)*Math.cos(c*r)*Math.sin((d-b)*r/2)**2;return 12742*Math.asin(Math.sqrt(x))};
+const fmt=(s,long)=>{const d=parseD(s),t=`${d.getDate()}. ${d.getMonth()+1}.`;if(!long)return t;const w=DAYS[d.getDay()];return w[0].toUpperCase()+w.slice(1)+" "+t+" "+d.getFullYear()};
+const plural=(n,a,b,c)=>n==1?a:n>1&&n<5?b:c;
+
+let D={events:[],places:[],sources:[]},TOWNS={},tab="ev",map=null,layer=null,circle=null;
+const pref=(()=>{try{return JSON.parse(localStorage.getItem("akce-pref")||"{}")}catch{return{}}})();
+const save=()=>{try{localStorage.setItem("akce-pref",JSON.stringify({c:$("#center").value,r:$("#rad").value,t:tab}))}catch{}};
+const today=iso(new Date());
+$("#from").value=today;$("#to").value=today;$("#rad").value=pref.r||20;
+
+/* ---- ovládání ---- */
+function setTab(t){
+ tab=t;$$(".tabs button").forEach(b=>b.classList.toggle("on",b.dataset.t==t));
+ const cats=t=="ev"?EV_CATS:PL_CATS;$("#cat").innerHTML=`<option value="">Všechny</option>`+cats.map(c=>`<option>${esc(c)}</option>`).join("");
+ $("#lto").style.display=t=="ev"?"":"none";$("#lfrom").textContent=t=="ev"?"Od":"Den";
+ $$("#quick button").forEach(b=>b.style.display=t=="pl"&&(b.dataset.q=="7"||b.dataset.q=="30")?"none":"");
+ save();render(true);
+}
+$$(".tabs button").forEach(b=>b.onclick=()=>setTab(b.dataset.t));
+function range(k){
+ const n=new Date();let a=n,b=n;
+ if(k=="tom")a=b=addD(n,1);
+ else if(k=="wk"){const w=n.getDay();a=(w==0||w==6)?n:addD(n,6-w);b=w==0?n:addD(a,1)}
+ else if(k=="7")b=addD(n,6);else if(k=="30")b=addD(n,29);
+ $("#from").value=iso(a);$("#to").value=iso(b);
+ $$("#quick button").forEach(x=>x.classList.toggle("on",x.dataset.q==k));render();
+}
+$$("#quick button").forEach(b=>b.onclick=()=>range(b.dataset.q));
+$('#quick [data-q="today"]').classList.add("on");
+["from","to"].forEach(id=>$("#"+id).addEventListener("input",()=>{$$("#quick button").forEach(x=>x.classList.remove("on"));render()}));
+["cat","q"].forEach(id=>$("#"+id).addEventListener("input",()=>render()));
+$("#center").onchange=()=>{save();render(true)};
+$("#rad").oninput=()=>{save();render(true)};
+
+function where(e){
+ if(typeof e.lat=="number"&&typeof e.lon=="number")return[e.lat,e.lon];
+ const k=Object.keys(TOWNS).find(t=>norm(t)==norm(e.town));if(k)return TOWNS[k];
+ return norm(e.town).startsWith("brno")?TOWNS.Brno:null;
+}
+function ctx(){
+ const r=+$("#rad").value,big=r>=150,cn=$("#center").value,c=TOWNS[cn]||[49.195,16.608];
+ $("#rv").textContent=big?"bez omezení":r+" km";
+ return{r,big,cn,c,cat:$("#cat").value,q:norm($("#q").value)};
+}
+function near(x,k){const p=where(x),d=p?km(k.c[0],k.c[1],p[0],p[1]):null;return{p,d,ok:k.big||(d!=null&&d<=k.r)}}
+const dist=d=>d==null?"":`<span>${d<1?"<1":Math.round(d)} km</span>`;
+
+/* ---- akce ---- */
+function renderEvents(k){
+ const f=$("#from").value||today;let to=$("#to").value||f;if(to<f)to=f;
+ const rows=[];
+ for(const e of D.events){
+  const s=e.date_start,en=e.date_end||s;
+  if(s>to||en<f)continue;if(k.cat&&e.category!=k.cat)continue;
+  if(k.q&&!norm([e.title,e.town,e.venue,e.description].join(" ")).includes(k.q))continue;
+  const n=near(e,k);if(!n.ok)continue;rows.push({x:e,...n,day:s<f?f:s,en});
+ }
+ rows.sort((a,b)=>(a.day+(a.x.time||"99")).localeCompare(b.day+(b.x.time||"99"))||(a.d??999)-(b.d??999));
+ $("#sum").textContent=`${rows.length} ${plural(rows.length,"akce","akce","akcí")} · ${f==to?fmt(f):fmt(f)+" – "+fmt(to)} · ${k.big?"všude":"do "+k.r+" km od "+k.cn}`;
+ let h="",last="";
+ rows.forEach(({x:e,d,day,en},i)=>{
+  if(day!=last){h+=`<h2 class="day">${esc(fmt(day,true))}</h2>`;last=day}
+  const ttl=okUrl(e.url)?`<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.title)}</a>`:esc(e.title);
+  h+=`<article class="it" data-i="${i}"><div class="t">${esc(e.time||"—")}</div><div><h3>${ttl}</h3><div class="m"><span>${esc([e.town,e.venue].filter(Boolean).join(", ")||"místo neuvedeno")}</span>${dist(d)}${en!=e.date_start?`<span>${esc(fmt(e.date_start))} – ${esc(fmt(en))}</span>`:""}${e.price?`<span>${esc(e.price)}</span>`:""}<span class="chip">${esc(e.category||"ostatní")}</span></div>${e.description?`<p>${esc(e.description)}</p>`:""}<div class="m" style="margin-top:4px"><span>Zdroj: ${link(e.source_url,e.source)}</span></div></div></article>`;
+ });
+ return{rows,h,empty:D.events.length?"V tomto termínu a okruhu nic není. Zkus delší období nebo větší okruh.":"Zatím tu nejsou žádné akce."};
+}
+/* ---- místa ---- */
+function spans(s){return String(s||"").split(/[,;]/).map(p=>p.match(/(\d{1,2})[:.](\d{2})\s*[-–—]\s*(\d{1,2})[:.](\d{2})/)).filter(Boolean).map(m=>[+m[1]*60+ +m[2],+m[3]*60+ +m[4]])}
+function status(p,day){
+ const closed=(p.closures||[]).find(c=>c.from<=day&&c.to>=day);
+ const key=DK[parseD(day).getDay()],hrs=p.hours?.[key];
+ if(closed)return{cls:"shut",txt:"zavřeno",sub:closed.note||"mimořádně",open:false};
+ if(!hrs)return{cls:"",txt:"?",sub:"neuvedeno",open:null};
+ if(/zav/i.test(hrs))return{cls:"shut",txt:"zavřeno",sub:"",open:false};
+ let sub="";
+ if(day==today){const n=new Date(),m=n.getHours()*60+n.getMinutes(),sp=spans(hrs);if(sp.length){const now=sp.some(([a,b])=>m>=a&&m<(b||1440));sub=now?"teď otevřeno":"teď zavřeno"}}
+ return{cls:sub=="teď otevřeno"?"open":"",txt:hrs,sub,open:true};
+}
+function renderPlaces(k){
+ const day=$("#from").value||today,rows=[];
+ for(const p of D.places){
+  if(k.cat&&p.category!=k.cat)continue;
+  if(k.q&&!norm([p.name,p.town,p.address,p.note,p.category].join(" ")).includes(k.q))continue;
+  const n=near(p,k);if(!n.ok)continue;rows.push({x:p,...n,st:status(p,day)});
+ }
+ const rank=s=>s.open===true?0:s.open===null?1:2;
+ rows.sort((a,b)=>rank(a.st)-rank(b.st)||a.x.category.localeCompare(b.x.category,"cs")||(a.d??999)-(b.d??999));
+ const open=rows.filter(r=>r.st.open).length;
+ $("#sum").textContent=`${rows.length} ${plural(rows.length,"místo","místa","míst")}, ${open} ${day==today?"dnes":"v "+fmt(day,true).toLowerCase()} otevřeno · ${k.big?"všude":"do "+k.r+" km od "+k.cn}`;
+ let h="",last="";
+ rows.forEach(({x:p,d,st},i)=>{
+  if(p.category!=last){h+=`<h2 class="day">${esc(p.category[0].toUpperCase()+p.category.slice(1))}</h2>`;last=p.category}
+  const ttl=okUrl(p.url)?`<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.name)}</a>`:esc(p.name);
+  const week=Object.keys(DSHORT).map(k2=>`<span><b>${DSHORT[k2]}</b> ${esc(p.hours?.[k2]||"—")}</span>`).join("");
+  h+=`<article class="it" data-i="${i}"><div class="t ${st.cls}" style="font-size:15px">${esc(st.txt)}<small>${esc(st.sub)}</small></div><div><h3>${ttl}</h3><div class="m"><span>${esc([p.town,p.address].filter(Boolean).join(", ")||"")}</span>${dist(d)}${p.price?`<span>${esc(p.price)}</span>`:""}</div>${p.note?`<p>${esc(p.note)}</p>`:""}${(p.closures||[]).length?`<p class="m">Mimořádně zavřeno: ${p.closures.map(c=>esc(fmt(c.from)+(c.to!=c.from?" – "+fmt(c.to):"")+(c.note?" ("+c.note+")":""))).join(", ")}</p>`:""}<div class="week">${week}</div><div class="m" style="margin-top:4px"><span>Zdroj: ${link(p.source_url,p.source)}</span></div></div></article>`;
+ });
+ return{rows,h,empty:D.places.length?"V tomto okruhu a kategorii nic není.":"Zatím tu nejsou žádná místa. Přidej dole web bazénu, sauny, kina nebo lezecké stěny."};
+}
+function link(u,t){return okUrl(u)?`<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t||"web")}</a>`:esc(t||"")}
+
+function render(fit){
+ const k=ctx(),R=tab=="ev"?renderEvents(k):renderPlaces(k);
+ $("#list").innerHTML=R.rows.length?R.h:`<div class="empty"><p>${esc(R.empty)}</p></div>`;
+ drawMap(R.rows,k,fit);
+ $$("#list .it").forEach(el=>el.onclick=ev=>{if(ev.target.closest("a"))return;const x=R.rows[+el.dataset.i];if(x.p&&map){map.setView(x.p,14);x.m?.openPopup();$("#map").scrollIntoView({behavior:"smooth",block:"nearest"})}});
+}
+function drawMap(rows,k,fit){
+ if(!window.L)return;
+ if(!map){map=L.map("map",{scrollWheelZoom:false}).setView(k.c,10);L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:18,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'}).addTo(map);layer=L.layerGroup().addTo(map)}
+ layer.clearLayers();if(circle)circle.remove();circle=null;
+ if(!k.big)circle=L.circle(k.c,{radius:k.r*1000,color:"#7a1236",weight:2,fillOpacity:.04,interactive:false}).addTo(map);
+ const seen={};
+ for(const x of rows){if(!x.p)continue;
+  const key=x.p.join(),o=(seen[key]=(seen[key]||0)+1)-1,p=[x.p[0]+o*0.0006,x.p[1]+o*0.0009];
+  const ev=tab=="ev",it=x.x;
+  const txt=ev?`<b>${esc(it.title)}</b><br>${esc(fmt(it.date_start))}${it.time?" "+esc(it.time):""} · ${esc(it.town||"")}`:`<b>${esc(it.name)}</b><br>${esc(it.category)} · ${esc(x.st.txt)}`;
+  x.m=L.circleMarker(p,{radius:7,color:"#fff",weight:2,fillColor:ev?"#7a1236":(x.st.open?"#1d8a4a":"#8a7a80"),fillOpacity:.95}).bindPopup(txt).addTo(layer);
+ }
+ if(fit)circle?map.fitBounds(circle.getBounds()):map.setView(k.c,9);
+}
+
+/* ---- přidání webu přes GitHub issue ---- */
+function repo(){
+ if(REPO_OVERRIDE)return REPO_OVERRIDE;
+ const m=location.hostname.match(/^([^.]+)\.github\.io$/);if(!m)return null;
+ const seg=location.pathname.split("/").filter(Boolean)[0];
+ return m[1]+"/"+(seg&&!seg.includes(".")?seg:m[1]+".github.io");
+}
+function issue(title,body){
+ const r=repo();
+ if(!r){$("#amsg").textContent="Nevím, ve kterém repozitáři jsem — doplň REPO_OVERRIDE v docs/index.html.";return}
+ const u=`https://github.com/${r}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+ const a=document.createElement("a");a.href=u;a.target="_blank";a.rel="noopener";document.body.append(a);a.click();a.remove();
+}
+$("#ago").onclick=()=>{
+ const urls=$("#aurl").value.match(/https?:\/\/[^\s]+/g);
+ if(!urls){$("#amsg").textContent="Vlož adresu začínající https://";return}
+ const name=$("#aname").value.trim(),town=$("#atown").value.trim();
+ const body=urls.join("\n")+(name?`\nname: ${name}`:"")+(town?`\ntown: ${town}`:"");
+ issue("Zdroj: "+(name||new URL(urls[0]).hostname),body);
+ $("#amsg").textContent="Na GitHubu potvrď záznam. Stav uvidíš v záložce Actions, akce se tu objeví zhruba do 5 minut.";
+};
+$("#srcs").onclick=e=>{const b=e.target.closest("button[data-u]");if(!b)return;
+ if(b.dataset.sure!="1"){b.dataset.sure="1";b.textContent="Opravdu odebrat?";return}
+ issue("Smazat: "+b.dataset.n,b.dataset.u);};
+
+/* ---- start ---- */
+Promise.all([fetch("data/events.json",{cache:"no-cache"}).then(r=>r.json()),fetch("data/towns.json").then(r=>r.json())]).then(([d,t])=>{
+ TOWNS=t;D={events:d.events||[],places:d.places||[],sources:d.sources||[]};
+ const names=Object.keys(t).filter(k=>!k.startsWith("Brno-")).sort((a,b)=>a=="Brno"?-1:b=="Brno"?1:a.localeCompare(b,"cs"));
+ $("#center").innerHTML=names.map(k=>`<option>${esc(k)}</option>`).join("");
+ $("#towns").innerHTML=names.map(k=>`<option value="${esc(k)}">`).join("");
+ $("#center").value=t[pref.c]?pref.c:"Brno";
+ if(d.updated)$("#upd").textContent=`${D.events.length} akcí a ${D.places.length} míst · aktualizováno ${new Date(d.updated).toLocaleString("cs-CZ",{day:"numeric",month:"numeric",hour:"2-digit",minute:"2-digit"})}`;
+ $("#srcs").innerHTML=D.sources.length?D.sources.map(s=>`<div><b>${link(s.url,s.name)}</b><span>${s.events} akcí, ${s.places} míst</span>${s.error?`<span class="err">chyba: ${esc(s.error)}</span>`:""}${s.url?`<button data-u="${esc(s.url)}" data-n="${esc(s.name)}">Odebrat</button>`:""}</div>`).join(""):"<p>Automat ještě neproběhl.</p>";
+ setTab(pref.t=="pl"?"pl":"ev");
+}).catch(e=>{$("#sum").textContent="Data se nepodařilo načíst: "+e.message});
+}
+</script>
+</body>
+</html>

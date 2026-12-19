@@ -1,0 +1,555 @@
+"""Projde zdroje ze sources.yaml (+ soubory ve složce pdf/) a uloží do
+docs/data/events.json dvě věci:
+  * events – akce s datem (koncerty, trhy, promítání v kině…)
+  * places – místa s otvírací dobou (bazény, sauny, lezecké stěny, areály…)
+
+U každé stránky:
+  1. vezme strukturovaná data schema.org/Event, pokud je stránka má,
+  2. text stránky, odkazovaná PDF a obrázky (plakáty) pošle Claudovi,
+     který umí číst i naskenovaná PDF a fotky letáků.
+Odpovědi Clauda se ukládají do scraper/cache.json podle obsahu, takže co se
+od minula nezměnilo, se znovu neplatí.
+"""
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import hashlib
+import io
+import json
+import os
+import re
+import sys
+import time
+import unicodedata
+from pathlib import Path
+from urllib.parse import urljoin, urlparse
+
+import requests
+import yaml
+from bs4 import BeautifulSoup
+from pypdf import PdfReader
+
+ROOT = Path(__file__).resolve().parent.parent
+SOURCES_FILE = ROOT / "sources.yaml"
+CFG = yaml.safe_load(SOURCES_FILE.read_text(encoding="utf-8")) or {}
+SETTINGS = CFG.get("settings") or {}
+TOWNS = json.loads((ROOT / "docs/data/towns.json").read_text(encoding="utf-8"))
+OUT = ROOT / "docs/data/events.json"
+CACHE_FILE = ROOT / "scraper/cache.json"
+FILES_DIR = ROOT / "pdf"
+
+TODAY = dt.date.today()
+DAYS_AHEAD = int(SETTINGS.get("days_ahead", 120))
+MODEL = SETTINGS.get("model", "claude-haiku-5-5")
+MAX_CHUNKS = int(SETTINGS.get("max_chunks", 6))
+MAX_PDFS = int(SETTINGS.get("max_pdfs", 3))
+MAX_IMAGES = int(SETTINGS.get("max_images", 6))
+MAX_LINKS = int(SETTINGS.get("max_links", 4))
+MAX_DEPTH = int(SETTINGS.get("max_depth", 3))
+MAX_PAGES = int(SETTINGS.get("max_pages", 15))
+CHUNK = 20000
+
+EVENT_CATS = ["hudba", "divadlo", "film", "výstava", "víno a gastro", "trhy", "sport",
+              "pro děti", "festival", "přednáška", "ostatní"]
+PLACE_CATS = ["bazén", "sauna a wellness", "lezecká stěna", "sportovní areál", "fitness",
+              "kino", "zábavní park", "bowling a zábava", "muzeum a galerie",
+              "zoo a příroda", "jiné"]
+DAYS = ["po", "ut", "st", "ct", "pa", "so", "ne"]
+HINT = re.compile(r"akc|kultur|program|plakat|plakát|pozvank|pozvánk|zpravodaj|kalendar|"
+                  r"kalendář|leták|letak|rozpis|otev|provoz|cenik|ceník|hodin|event|kino",
+                  re.I)
+HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; AkceBrnoBot/1.0; osobni kalendar akci)",
+           "Accept-Language": "cs,en;q=0.5"}
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+IMG_EXT = ("jpg", "jpeg", "png", "webp", "gif")
+
+
+def norm(s) -> str:
+    s = unicodedata.normalize("NFD", str(s or "")).encode("ascii", "ignore").decode()
+    return re.sub(r"\s+", " ", s.lower()).strip()
+
+
+TOWN_INDEX = {norm(k): v for k, v in TOWNS.items()}
+
+
+def log(*a):
+    print(*a, flush=True)
+
+
+def ext(url: str) -> str:
+    return urlparse(url).path.lower().rsplit(".", 1)[-1]
+
+
+# ---------- stahování ----------
+
+def fetch(url: str) -> requests.Response:
+    r = requests.get(url, headers=HEADERS, timeout=45)
+    r.raise_for_status()
+    return r
+
+
+def kind_of(data: bytes, ctype: str, url: str) -> str:
+    ctype = (ctype or "").lower()
+    if data[:4] == b"%PDF" or "pdf" in ctype:
+        return "pdf"
+    if ctype.startswith("image/") or ext(url) in IMG_EXT:
+        return "image"
+    return "html"
+
+
+def img_mime(data: bytes) -> str | None:
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:4] == b"GIF8":
+        return "image/gif"
+    return None
+
+
+def html_text(soup: BeautifulSoup, base: str) -> str:
+    for t in soup(["script", "style", "noscript", "svg", "iframe", "template"]):
+        t.decompose()
+    for a in soup.find_all("a", href=True):
+        txt = a.get_text(" ", strip=True)
+        href = urljoin(base, a["href"])
+        if href.startswith("http") and len(txt) > 2:
+            a.append(f" [{href}]")
+    text = soup.get_text("\n")
+    text = re.sub(r"[ \t\u00a0]+", " ", text)
+    return re.sub(r"\n\s*\n+", "\n", text).strip()
+
+
+def find_pdfs(soup: BeautifulSoup, base: str, src: dict) -> list[str]:
+    """Odkazy na PDF, které vypadají jako program, plakát, zpravodaj, ceník…"""
+    match = src.get("pdf_match")
+    links = []
+    for a in soup.find_all("a", href=True):
+        h = urljoin(base, a["href"])
+        if ext(h) != "pdf" and ".pdf" not in h.lower():
+            continue
+        if h in links:
+            continue
+        label = a.get_text(" ", strip=True) + " " + h
+        if (match and match in h) or (not match and (src.get("all_pdfs") or HINT.search(label))):
+            links.append(h)
+    return links[: int(src.get("max_pdfs", MAX_PDFS))]
+
+
+# Odkazy, které vedou na stránky s akcemi nebo otvírací dobou. Silná slova mají přednost.
+LINK_STRONG = re.compile(r"kalend|akce|akcí|udalost|událost|pozvank|pozvánk|plakat|plakát|"
+                         r"co se (d[eě]je|chystá)|program|kulturn[ií] (život|akce|kalendář)|events?\b|"
+                         r"otev[ií]rac[ií]|provozn[ií] doba|rozpis|rozvrh", re.I)
+LINK_WEAK = re.compile(r"kultur|aktualit|novinky|zpravodaj|zpravodaj|spolk|sport|volný čas|"
+                       r"volny cas|turist|ceník|cenik|kino|bazén|bazen|koupali|sauna|wellness", re.I)
+LINK_SKIP = re.compile(r"mailto:|tel:|javascript:|#$|login|prihlas|přihlás|gdpr|cookie|"
+                       r"facebook\.com|instagram\.com|youtube\.com|twitter\.com|x\.com/|"
+                       r"\.(pdf|jpe?g|png|webp|gif|docx?|xlsx?|zip)(\?|$)", re.I)
+
+
+def find_subpages(soup: BeautifulSoup, base: str, src: dict, min_score: int = 1) -> list[str]:
+    """Najde na stránce odkazy jako „Akce“, „Kalendář akcí“, „Kultura“, „Otevírací doba“
+    vedoucí na stejný web a vrátí nejslibnější z nich."""
+    host = urlparse(base).netloc.removeprefix("www.")
+    scored = {}
+    for a in soup.find_all("a", href=True):
+        h = urljoin(base, a["href"]).split("#")[0]
+        if not h.startswith("http") or LINK_SKIP.search(h) or h.rstrip("/") == base.split("#")[0].rstrip("/"):
+            continue
+        if urlparse(h).netloc.removeprefix("www.") != host:
+            continue
+        label = " ".join([a.get_text(" ", strip=True), a.get("title") or "", urlparse(h).path.replace("-", " ").replace("_", " ")])
+        score = 3 * len(LINK_STRONG.findall(label)) + len(LINK_WEAK.findall(label))
+        if score >= min_score and len(a.get_text(strip=True)) < 80:  # dlouhé texty = články, ne menu
+            scored[h] = max(scored.get(h, 0), score)
+    # víc bodů napřed; při shodě kratší adresa (položka menu) před detailem akce
+    best = sorted(scored, key=lambda u: (-scored[u], urlparse(u).path.count("/"), len(u)))
+    return best[: int(src.get("max_links", MAX_LINKS))]
+
+
+def find_images(soup: BeautifulSoup, base: str, src: dict) -> list[str]:
+    """Obrázky, které můžou být plakáty nebo rozpisy (velké obrázky v obsahu,
+    odkazy na obrázky v galeriích). images: true = vzít všechny velké obrázky."""
+    if src.get("images") is False:
+        return []
+    cands = []
+    for a in soup.find_all("a", href=True):
+        h = urljoin(base, a["href"])
+        if ext(h) in IMG_EXT:
+            cands.append((h, a.get_text(" ", strip=True) + " " + (a.get("title") or "")))
+    for im in soup.find_all("img"):
+        s = im.get("data-src") or im.get("src") or ""
+        if not s or s.startswith("data:"):
+            continue
+        h = urljoin(base, s)
+        if re.search(r"logo|icon|ikon|banner|sprite|avatar|flag|vlajk|erb|thumb", h, re.I):
+            continue
+        w = re.sub(r"\D", "", str(im.get("width") or ""))
+        if w and int(w) < 300:
+            continue
+        cands.append((h, (im.get("alt") or "") + " " + (im.get("title") or "")))
+    out = []
+    for h, label in cands:
+        if h not in out and (src.get("images") is True or HINT.search(label + " " + h)):
+            out.append(h)
+    return out[: int(src.get("max_images", MAX_IMAGES))]
+
+
+# ---------- schema.org Event (JSON-LD) ----------
+
+def walk(o):
+    if isinstance(o, list):
+        for x in o:
+            yield from walk(x)
+    elif isinstance(o, dict):
+        yield o
+        for v in o.values():
+            if isinstance(v, (list, dict)):
+                yield from walk(v)
+
+
+def jsonld_events(soup: BeautifulSoup, base: str) -> list[dict]:
+    out = []
+    for s in soup.find_all("script", type="application/ld+json"):
+        try:
+            data = json.loads(s.string or "")
+        except Exception:
+            continue
+        for o in walk(data):
+            t = o.get("@type")
+            types = t if isinstance(t, list) else [t]
+            if not any(isinstance(x, str) and x.endswith("Event") for x in types):
+                continue
+            loc = o.get("location") or {}
+            if isinstance(loc, list):
+                loc = loc[0] if loc else {}
+            loc = loc if isinstance(loc, dict) else {}
+            addr = loc.get("address") if isinstance(loc.get("address"), dict) else {}
+            geo = loc.get("geo") if isinstance(loc.get("geo"), dict) else {}
+            start, end = str(o.get("startDate") or ""), str(o.get("endDate") or "")
+            out.append({
+                "title": o.get("name"), "date_start": start[:10], "date_end": end[:10] or None,
+                "time": start[11:16] if len(start) >= 16 else None,
+                "town": addr.get("addressLocality"), "venue": loc.get("name"),
+                "lat": geo.get("latitude"), "lon": geo.get("longitude"),
+                "description": re.sub(r"<[^>]+>", "", str(o.get("description") or ""))[:240] or None,
+                "url": urljoin(base, o["url"]) if isinstance(o.get("url"), str) else None,
+            })
+    return out
+
+
+# ---------- Claude ----------
+
+_client = None
+
+
+def claude():
+    global _client
+    if _client is None and os.environ.get("ANTHROPIC_API_KEY"):
+        import anthropic
+        _client = anthropic.Anthropic()
+    return _client
+
+
+try:
+    CACHE = json.loads(CACHE_FILE.read_text(encoding="utf-8"))
+except Exception:
+    CACHE = {}
+USED: set[str] = set()
+EMPTY = {"events": [], "places": []}
+
+
+def prompt_for(what: str, src: dict) -> str:
+    town = src.get("town")
+    town_rule = (f"Když akce nebo místo obec neuvádí, je to obec {town}." if town
+                 else "Když obec nelze zjistit, dej town, lat i lon null.")
+    return f"""Jsi pečlivý pomocník, který z podkladů vytahuje akce a místa pro volný čas. Dnes je {TODAY.isoformat()}.
+Zdroj: {src['name']} ({src.get('url') or 'soubor'}). Podklad: {what}.
+
+Vrať POUZE JSON objekt (žádný další text) {{"events":[...],"places":[...]}}.
+
+events = konkrétní akce s datem. Objekt:
+{{"title":"název","date_start":"YYYY-MM-DD","date_end":"YYYY-MM-DD nebo null","time":"HH:MM nebo null","town":"obec","venue":"místo konání nebo null","lat":číslo nebo null,"lon":číslo nebo null,"category":"jedna z: {', '.join(EVENT_CATS)}","description":"max 160 znaků česky","url":"odkaz na detail, pokud je v textu v hranatých závorkách, jinak null","price":"vstupné nebo null"}}
+
+places = zařízení s otvírací dobou (bazén, sauna, lezecká stěna, sportovní areál, kino, zábavní park, muzeum…). Uveď místo JEN když podklad uvádí jeho otvírací dobu. Objekt:
+{{"name":"název","category":"jedna z: {', '.join(PLACE_CATS)}","town":"obec","address":"adresa nebo null","lat":číslo nebo null,"lon":číslo nebo null,"hours":{{"po":"9:00–21:00","ut":"…","st":"…","ct":"…","pa":"…","so":"…","ne":"…"}},"closures":[{{"from":"YYYY-MM-DD","to":"YYYY-MM-DD","note":"důvod"}}],"note":"max 160 znaků: co tam jde dělat, omezení, sezóna","price":"stručně ceny nebo null","url":"odkaz nebo null"}}
+V hours použij "zavřeno" pro zavřený den, víc časových úseků odděl čárkou, neznámý den dej null.
+
+Pravidla: Když chybí rok, použij nejbližší budoucí výskyt vůči dnešku. lat/lon jsou přibližné souřadnice místa či obce (WGS84). {town_rule} Brněnské městské části piš jako town (např. Brno-Líšeň). Opakované akce rozepiš do jednotlivých termínů (nejvýš 20 na akci), u kina každé promítání (nejvýš 60 celkem). Nic si nevymýšlej; čti pozorně i text na obrázcích a plakátech. Když nic nenajdeš, vrať {{"events":[],"places":[]}}."""
+
+
+def ask(blocks: list[dict], what: str, src: dict, material: bytes) -> dict:
+    key = hashlib.sha256(MODEL.encode() + str(src.get("town")).encode() + material).hexdigest()[:24]
+    USED.add(key)
+    if key in CACHE:
+        return CACHE[key]["r"]
+    c = claude()
+    if c is None:
+        log("   ! chybí ANTHROPIC_API_KEY – obsah nejde přečíst")
+        return dict(events=[], places=[])
+    log(f"   Claude čte: {what}")
+    msg = None
+    for attempt in range(3):
+        try:
+            msg = c.messages.create(model=MODEL, max_tokens=12000, messages=[{
+                "role": "user", "content": blocks + [{"type": "text", "text": prompt_for(what, src)}]}])
+            break
+        except Exception as e:
+            log(f"   ! Claude chyba: {str(e)[:200]}")
+            if getattr(e, "status_code", 500) == 400:
+                break
+            time.sleep(10 * (attempt + 1))
+    if msg is None:
+        return dict(events=[], places=[])
+    raw = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+    a, b = raw.find("{"), raw.rfind("}")
+    try:
+        r = json.loads(raw[a:b + 1]) if a >= 0 and b > a else {}
+    except json.JSONDecodeError:
+        r = {}
+    r = {"events": [x for x in r.get("events") or [] if isinstance(x, dict)],
+         "places": [x for x in r.get("places") or [] if isinstance(x, dict)]}
+    CACHE[key] = {"date": TODAY.isoformat(), "r": r}
+    return r
+
+
+def read_text(text: str, src: dict, what: str) -> dict:
+    out = dict(events=[], places=[])
+    chunks = [text[i:i + CHUNK] for i in range(0, len(text), CHUNK)][:MAX_CHUNKS]
+    for i, ch in enumerate(chunks):
+        label = f"{what} (část {i + 1}/{len(chunks)})" if len(chunks) > 1 else what
+        merge(out, ask([{"type": "text", "text": "PODKLAD:\n" + ch}], label, src, ch.encode()))
+    return out
+
+
+def read_pdf(data: bytes, src: dict, name: str) -> dict:
+    """PDF jde Claudovi celé – přečte i naskenované stránky. Velké PDF jen jako text."""
+    try:
+        pages = len(PdfReader(io.BytesIO(data)).pages)
+    except Exception:
+        pages = 0
+    if len(data) < 30_000_000 and 0 < pages <= 90:
+        block = {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
+                                                "data": base64.b64encode(data).decode()}}
+        return ask([block], f"PDF {name}", src, data)
+    text = "\n\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages)
+    return read_text(text, src, f"text z PDF {name}")
+
+
+def read_image(data: bytes, src: dict, name: str) -> dict:
+    mime = img_mime(data)
+    if not mime or len(data) > 4_800_000 or len(data) < 15_000:  # malé = ikonky, velké = limit API
+        return dict(events=[], places=[])
+    block = {"type": "image", "source": {"type": "base64", "media_type": mime,
+                                         "data": base64.b64encode(data).decode()}}
+    return ask([block], f"obrázek {name}", src, data)
+
+
+# ---------- úklid ----------
+
+def coords(e: dict):
+    try:
+        lat, lon = float(e.get("lat")), float(e.get("lon"))
+        if 47 < lat < 52 and 12 < lon < 19:
+            return round(lat, 4), round(lon, 4)
+    except (TypeError, ValueError):
+        pass
+    t = norm(e.get("town"))
+    if t in TOWN_INDEX:
+        return tuple(TOWN_INDEX[t])
+    if t.startswith("brno"):
+        return tuple(TOWNS["Brno"])
+    return None, None
+
+
+def src_url(src):
+    return (src.get("url") or "").replace("{page}", "1") or None
+
+
+def clean_event(e: dict, src: dict) -> dict | None:
+    title = str(e.get("title") or "").strip()
+    ds = str(e.get("date_start") or "")
+    if not title or not DATE_RE.match(ds):
+        return None
+    de = e.get("date_end")
+    de = de if isinstance(de, str) and DATE_RE.match(de) and de > ds else None
+    if (dt.date.fromisoformat(de or ds) < TODAY
+            or dt.date.fromisoformat(ds) > TODAY + dt.timedelta(days=DAYS_AHEAD)):
+        return None
+    tm = e.get("time")
+    tm = tm if isinstance(tm, str) and re.match(r"^\d{1,2}:\d{2}$", tm) else None
+    town = e.get("town") or src.get("town")
+    lat, lon = coords({**e, "town": town})
+    url = e.get("url")
+    return {"id": hashlib.sha1(f"{norm(title)}|{ds}|{tm}|{norm(town)}".encode()).hexdigest()[:12],
+            "title": title[:200], "date_start": ds, "date_end": de, "time": tm, "town": town,
+            "venue": e.get("venue") or None, "lat": lat, "lon": lon,
+            "category": e.get("category") if e.get("category") in EVENT_CATS else "ostatní",
+            "description": str(e["description"])[:240] if e.get("description") else None,
+            "url": url if isinstance(url, str) and url.startswith("http") else None,
+            "price": e.get("price") or None, "source": src["name"], "source_url": src_url(src)}
+
+
+def clean_place(p: dict, src: dict) -> dict | None:
+    name = str(p.get("name") or "").strip()
+    h = p.get("hours") if isinstance(p.get("hours"), dict) else {}
+    hours = {d: (str(h[d]).strip() if h.get(d) else None) for d in DAYS}
+    if not name or not any(hours.values()):
+        return None
+    town = p.get("town") or src.get("town")
+    lat, lon = coords({**p, "town": town})
+    closures = []
+    for c in p.get("closures") or []:
+        if isinstance(c, dict) and DATE_RE.match(str(c.get("from") or "")):
+            to = c.get("to") if DATE_RE.match(str(c.get("to") or "")) else c["from"]
+            if to >= TODAY.isoformat():
+                closures.append({"from": c["from"], "to": to, "note": c.get("note")})
+    url = p.get("url")
+    return {"id": hashlib.sha1(f"{norm(name)}|{norm(town)}".encode()).hexdigest()[:12],
+            "name": name[:150], "category": p.get("category") if p.get("category") in PLACE_CATS else "jiné",
+            "town": town, "address": p.get("address") or None, "lat": lat, "lon": lon,
+            "hours": hours, "closures": closures,
+            "note": str(p["note"])[:240] if p.get("note") else None, "price": p.get("price") or None,
+            "url": url if isinstance(url, str) and url.startswith("http") else src_url(src),
+            "source": src["name"], "source_url": src_url(src)}
+
+
+# ---------- zdroje ----------
+
+def merge(a: dict, b: dict):
+    a["events"] += b.get("events", [])
+    a["places"] += b.get("places", [])
+
+
+def read_page(url: str, src: dict, depth: int, seen: set) -> tuple[dict, list[str]]:
+    """Přečte jednu stránku (i s jejími PDF a plakáty). Vrátí nalezené akce/místa
+    a odkazy typu „Akce“ / „Kalendář akcí“, kam se dá jít dál."""
+    out = dict(events=[], places=[])
+    r = fetch(url)
+    k = kind_of(r.content, r.headers.get("content-type", ""), url)
+    name = urlparse(url).path.rsplit("/", 1)[-1] or url
+    if k == "pdf":
+        return read_pdf(r.content, src, name), []
+    if k == "image":
+        return read_image(r.content, src, name), []
+    if not r.encoding or r.encoding.lower() == "iso-8859-1":
+        r.encoding = r.apparent_encoding
+    soup = BeautifulSoup(r.text, "html.parser")
+    out["events"] += jsonld_events(soup, url)
+    # stejné PDF / plakát / položka menu bývá na každé stránce webu – číst jen jednou
+    pdfs = [p for p in find_pdfs(soup, url, src) if p not in seen]
+    imgs = [i for i in find_images(soup, url, src) if i not in seen]
+    seen.update(pdfs + imgs)
+    follow = src.get("follow_links", True) and depth < int(src.get("max_depth", MAX_DEPTH))
+    # na hlubších úrovních jen silné odkazy (akce, kalendář, pozvánky…), ať se web neprochází celý
+    subs = find_subpages(soup, url, src, min_score=1 if depth == 0 else 3) if follow else []
+    text = html_text(soup, url)
+    if len(out["events"]) < 3 and len(text) > 80:
+        merge(out, read_text(text, src, "text stránky" if depth == 0 else f"podstránka {name}"))
+    for p in pdfs:
+        try:
+            merge(out, read_pdf(fetch(p).content, src, p.rsplit("/", 1)[-1]))
+        except Exception as e:
+            log(f"   ! PDF {p}: {e}")
+    for i in imgs:
+        try:
+            merge(out, read_image(fetch(i).content, src, urlparse(i).path.rsplit("/", 1)[-1]))
+        except Exception as e:
+            log(f"   ! obrázek {i}: {e}")
+    if len(out["events"]) >= 5 and src.get("follow_links") is not True:
+        subs = []  # stránka sama je kalendář akcí – dál netřeba
+    return out, subs
+
+
+def from_url(url: str, src: dict) -> dict:
+    """Projde web do šířky: zadaná stránka (úroveň 0), pak odkazy z ní (1), pak
+    odkazy z nich (2) až do max_depth, nejvýš max_pages stránek."""
+    out = dict(events=[], places=[])
+    seen = {url.rstrip("/")}
+    queue = [(url, 0)]
+    budget = int(src.get("max_pages", MAX_PAGES))
+    while queue and budget > 0:
+        u, depth = queue.pop(0)
+        budget -= 1
+        if depth:
+            log(f"   {'  ' * depth}↳ úroveň {depth}: {u}")
+            time.sleep(1.5)
+        try:
+            found, subs = read_page(u, src, depth, seen)
+        except Exception as e:
+            if depth == 0:
+                raise
+            log(f"   ! {u}: {e}")
+            continue
+        merge(out, found)
+        for s in subs:
+            if s.rstrip("/") not in seen:
+                seen.add(s.rstrip("/"))
+                queue.append((s, depth + 1))
+    if queue:
+        log(f"   (dosažen limit {src.get('max_pages', MAX_PAGES)} stránek, {len(queue)} odkazů nechávám být)")
+    return out
+
+
+def run_source(src: dict) -> dict:
+    if "file" in src:
+        f: Path = src["file"]
+        data = f.read_bytes()
+        return read_pdf(data, src, f.name) if f.suffix.lower() == ".pdf" else read_image(data, src, f.name)
+    url = src["url"]
+    pages = int(src.get("pages", 1)) if "{page}" in url else 1
+    out = dict(events=[], places=[])
+    for p in range(1, pages + 1):
+        u = url.replace("{page}", str(p))
+        log(f" → {u}")
+        merge(out, from_url(u, src))
+        time.sleep(1.5)  # ohleduplnost k serveru
+    return out
+
+
+def main():
+    try:
+        old = json.loads(OUT.read_text(encoding="utf-8"))
+    except Exception:
+        old = {}
+    srcs = [s for s in CFG.get("sources") or [] if s.get("enabled", True) and s.get("url")]
+    for f in sorted(FILES_DIR.glob("*")):
+        if f.suffix.lower() in (".pdf", ".jpg", ".jpeg", ".png", ".webp"):
+            srcs.append({"name": f.stem, "file": f})
+
+    events, places, report = [], [], []
+    for src in srcs:
+        log(f"\n== {src['name']}")
+        try:
+            raw = run_source(src)
+            ev = [x for x in (clean_event(e, src) for e in raw["events"]) if x]
+            pl = [x for x in (clean_place(p, src) for p in raw["places"]) if x]
+            err = None
+        except Exception as e:
+            log(f"   ! zdroj selhal: {e} – ponechávám data z minula")
+            ev = [x for x in old.get("events", []) if x.get("source") == src["name"]
+                  and (x.get("date_end") or x["date_start"]) >= TODAY.isoformat()]
+            pl = [x for x in old.get("places", []) if x.get("source") == src["name"]]
+            err = str(e)[:200]
+        log(f"   {len(ev)} akcí, {len(pl)} míst")
+        events += ev
+        places += pl
+        report.append({"name": src["name"], "url": src_url(src), "events": len(ev),
+                       "places": len(pl), "error": err})
+
+    events = sorted({e["id"]: e for e in events}.values(),
+                    key=lambda e: (e["date_start"], e["time"] or "99", e["title"]))
+    places = sorted({p["id"]: p for p in places}.values(), key=lambda p: (p["category"], p["name"]))
+    OUT.write_text(json.dumps({"updated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                               "sources": report, "events": events, "places": places},
+                              ensure_ascii=False, indent=1), encoding="utf-8")
+    CACHE_FILE.write_text(json.dumps({k: v for k, v in CACHE.items() if k in USED}, ensure_ascii=False),
+                          encoding="utf-8")
+    log(f"\nHotovo: {len(events)} akcí a {len(places)} míst.")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

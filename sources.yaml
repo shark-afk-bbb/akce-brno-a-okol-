@@ -1,0 +1,46 @@
+# Zdroje: weby, ze kterých automat každý den bere akce a místa s otvírací dobou.
+# Nejjednodušší je přidávat je přímo z aplikace tlačítkem „Přidat web“.
+# Ručně: připiš na konec blok se jménem a adresou (odsazení dvě mezery).
+#
+#   name:   jak se zdroj ukáže v aplikaci
+#   url:    adresa stránky, PDF nebo obrázku. Má-li stránka stránkování,
+#           napiš místo čísla stránky {page} a nastav pages.
+#   pages:  kolik stránek projít (výchozí 1)
+#   town:   obec, pokud ji akce na stránce neuvádějí (web obce, bazén…)
+#   images: true  = přečti všechny velké obrázky na stránce (plakáty)
+#           false = obrázky vůbec nečti
+#           (výchozí: jen obrázky, které vypadají jako plakát/program/rozpis)
+#   all_pdfs: true = přečti všechna PDF na stránce, ne jen „programy“
+#   pdf_match: přečti jen PDF, jejichž adresa obsahuje tento text
+#   follow_links: automat sám hledá na stránce odkazy jako „Akce“, „Kalendář akcí“,
+#           „Kultura“, „Pozvánky“, „Plakáty“, „Otevírací doba“ a projde i ty stránky
+#           (stačí tedy zadat úvodní stránku obce). false = nehledat,
+#           true = hledat vždy, i když stránka sama akce má.
+#   max_links: kolik takových odkazů vzít z jedné stránky (výchozí 4)
+#   max_depth: kolik úrovní hluboko jít (výchozí 3; od 2. úrovně jen silné
+#           odkazy jako „Akce“, „Kalendář“, „Pozvánky“, „Plakáty“, „Otevírací doba“)
+#   max_pages: nejvýš tolik stránek z jednoho webu (výchozí 15)
+#   enabled: false = zdroj dočasně vypnout
+
+settings:
+  model: claude-haiku-5-5   # levný model, umí číst text, PDF i obrázky
+  days_ahead: 120           # akce dál dopředu se nezobrazí
+  max_chunks: 6             # max. kousků textu (po 20 000 znacích) z jedné stránky
+  max_pdfs: 3               # kolik PDF z jedné stránky otevřít
+  max_images: 6             # kolik obrázků z jedné stránky prohlédnout
+  max_links: 4              # kolik odkazů typu „Akce“ / „Kalendář akcí“ vzít z jedné stránky
+  max_depth: 3              # kolik úrovní odkazů projít (úvod → Kultura → Kalendář → měsíc)
+  max_pages: 15             # strop: nejvýš tolik stránek z jednoho webu
+
+sources:
+  - name: Kudy z nudy – Brno a okolí
+    url: https://www.kudyznudy.cz/kalendar-akci/jihomoravsky-kraj/brno-a-okoli?stranka={page}
+    pages: 5
+    images: false
+    follow_links: false
+
+  - name: Kudy z nudy – Jihomoravský kraj
+    url: https://www.kudyznudy.cz/kalendar-akci/jihomoravsky-kraj?stranka={page}
+    pages: 3
+    images: false
+    follow_links: false
