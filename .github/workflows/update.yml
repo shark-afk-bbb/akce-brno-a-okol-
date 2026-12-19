@@ -1,0 +1,75 @@
+name: Aktualizace akcí
+
+on:
+  schedule:
+    - cron: "17 4 * * *"     # každý den ráno (5:17 v zimě, 6:17 v létě)
+  workflow_dispatch:           # ruční spuštění: Actions → Aktualizace akcí → Run workflow
+  push:
+    branches: [main]
+    paths: ["sources.yaml", "pdf/**"]
+  issues:
+    types: [opened]            # „Přidat web“ z aplikace vytvoří issue
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    # issue smí přidávat jen majitel repozitáře
+    if: >-
+      github.event_name != 'issues' ||
+      (github.event.issue.user.login == github.repository_owner &&
+       (startsWith(github.event.issue.title, 'Zdroj:') || startsWith(github.event.issue.title, 'Smazat:')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Přidat / smazat zdroj z issue
+        id: add
+        if: github.event_name == 'issues'
+        env:
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: |
+          python scraper/add_source.py > add.log 2>&1 || true
+          cat add.log
+          {
+            echo 'msg<<EOF'
+            cat add.log
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Načíst akce a místa ze zdrojů
+        run: python scraper/scrape.py
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+      - name: Uložit změny
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add sources.yaml docs/data/events.json scraper/cache.json
+          git diff --cached --quiet || (git commit -m "Aktualizace akcí $(date -u +%F)" && git push)
+
+      - name: Odpovědět a zavřít issue
+        if: github.event_name == 'issues' && always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MSG: ${{ steps.add.outputs.msg }}
+        run: |
+          gh issue comment ${{ github.event.issue.number }} --repo ${{ github.repository }} \
+            --body "$MSG"$'\n\nAkce a místa jsou načtené, web se obnoví do pár minut.'
+          gh issue close ${{ github.event.issue.number }} --repo ${{ github.repository }}
