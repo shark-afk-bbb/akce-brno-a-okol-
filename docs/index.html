@@ -28,7 +28,7 @@ header{background:var(--wine);color:#fff;padding:20px 0 16px;padding-top:max(20p
 header h1{font-size:clamp(30px,5vw,46px);font-weight:800}
 #upd{margin:4px 0 14px;color:#f3d9e2;font-size:14px}
 .tabs{display:flex;gap:6px;margin-bottom:14px}
-.tabs button{flex:0 1 auto;color:#fff;border-color:#ffffff55;font-size:17px}
+.tabs{flex-wrap:wrap}.tabs button{flex:0 1 auto;color:#fff;border-color:#ffffff55;font-size:17px}
 .tabs button.on{background:#fff;color:var(--wine);border-color:#fff}
 .f{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end}
 .f label{display:grid;gap:4px;font-size:13px;font-weight:600;color:#f3d9e2}
@@ -45,7 +45,7 @@ header h1{font-size:clamp(30px,5vw,46px);font-weight:800}
 <header><div class="wrap">
  <h1>Akce v Brně a okolí</h1>
  <p id="upd">Co se dá podniknout — akce, kina, bazény, sauny, stěny a areály.</p>
- <div class="tabs" role="tablist"><button data-t="ev" class="on">Akce</button><button data-t="pl">Kam vyrazit</button></div>
+ <div class="tabs" role="tablist"><button data-t="ev" class="on">Akce</button><button data-t="pl">Kam vyrazit</button><button data-t="my">Můj kalendář <b id="mycount"></b></button></div>
  <div class="f">
   <label><span id="lfrom">Od</span> <input type="date" id="from"></label>
   <label id="lto">Do <input type="date" id="to"></label>
@@ -73,6 +73,22 @@ main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,440px);gap:28px;p
 .t small{display:block;font:600 12px Inter,sans-serif;color:var(--mut)}
 .t.open{color:var(--ok)}.t.shut{color:var(--mut)}
 .it h3{font-size:19px;margin-bottom:4px}.it h3 a{color:inherit}
+.it .add{min-height:34px;padding:0 12px;font-size:14px;margin-top:8px;border-color:var(--acc);color:var(--acc)}
+.it .add.in{background:var(--pan);border-color:var(--line);color:var(--mut)}
+.addf{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;align-items:end;background:var(--pan);border-radius:12px;padding:12px;cursor:default}
+.addf label{display:grid;gap:3px;font-size:13px;font-weight:600}
+.addf .row,.plan-tools .row{display:flex;gap:8px;flex-wrap:wrap}
+.go{background:var(--wine);color:#fff;border-color:var(--wine)}
+.plan-tools{display:grid;gap:12px;margin-bottom:8px}
+.plan-tools details{background:var(--pan);border-radius:12px;padding:12px 14px}
+.plan-tools summary{cursor:pointer;font-weight:600}
+.plan-tools .addf{padding:0;background:none;margin-top:10px}
+.plan-tools ol{padding-left:20px;margin:8px 0;font-size:14px}
+.it.done h3{text-decoration:line-through;color:var(--mut)}
+.it .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.it .acts button,.it .acts a{min-height:34px;padding:0 12px;font-size:14px;display:inline-flex;align-items:center;border-radius:10px;border:1px solid var(--line);color:inherit;text-decoration:none;background:none}
+#sync{font-size:13px;color:var(--mut)}
+.tabs b{font-weight:600;font-size:13px;opacity:.8}
 .m{font-size:14px;color:var(--mut);display:flex;flex-wrap:wrap;gap:2px 14px}
 .tg{font-size:12px;padding:0 7px;border-radius:99px;border:1px solid var(--line);color:var(--mut)}
 .chip{font-size:13px;padding:1px 8px;border-radius:99px;background:var(--pan);border:1px solid var(--line);color:var(--ink)}
@@ -164,8 +180,9 @@ $("#from").value=today;$("#to").value=today;$("#rad").value=pref.r||20;
 
 /* ---- ovládání ---- */
 function setTab(t){
+ const my=t=="my";$(".f").style.display=my?"none":"";$("#tags").style.display=my?"none":"";$("#quick").style.display=my?"none":"";
  tab=t;$$(".tabs button").forEach(b=>b.classList.toggle("on",b.dataset.t==t));
- const cats=t=="ev"?EV_CATS:PL_CATS;$("#cat").innerHTML=`<option value="">Všechny</option>`+cats.map(c=>`<option>${esc(c)}</option>`).join("");
+ const cats=t=="pl"?PL_CATS:EV_CATS;$("#cat").innerHTML=`<option value="">Všechny</option>`+cats.map(c=>`<option>${esc(c)}</option>`).join("");
  $("#lto").style.display=t=="ev"?"":"none";$("#lfrom").textContent=t=="ev"?"Od":"Den";
  $$("#quick button").forEach(b=>b.style.display=t=="pl"&&(b.dataset.q=="7"||b.dataset.q=="30")?"none":"");
  save();render(true);
@@ -216,7 +233,7 @@ function renderEvents(k){
  rows.forEach(({x:e,d,day,en},i)=>{
   if(day!=last){h+=`<h2 class="day">${esc(fmt(day,true))}</h2>`;last=day}
   const ttl=okUrl(e.url)?`<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.title)}</a>`:esc(e.title);
-  h+=`<article class="it" data-i="${i}"><div class="t">${esc(e.time||"—")}</div><div><h3>${ttl}</h3><div class="m"><span>${esc([e.town,e.venue].filter(Boolean).join(", ")||"místo neuvedeno")}</span>${dist(d)}${en!=e.date_start?`<span>${esc(fmt(e.date_start))} – ${esc(fmt(en))}</span>`:""}${e.price?`<span>${esc(e.price)}</span>`:""}<span class="chip">${esc(e.category||"ostatní")}</span>${tagHtml(e.tags,evTime(e))}</div>${e.description?`<p>${esc(e.description)}</p>`:""}<div class="m" style="margin-top:4px"><span>Zdroj: ${link(e.source_url,e.source)}</span></div></div></article>`;
+  h+=`<article class="it" data-i="${i}"><div class="t">${esc(e.time||"—")}</div><div><h3>${ttl}</h3><div class="m"><span>${esc([e.town,e.venue].filter(Boolean).join(", ")||"místo neuvedeno")}</span>${dist(d)}${en!=e.date_start?`<span>${esc(fmt(e.date_start))} – ${esc(fmt(en))}</span>`:""}${e.price?`<span>${esc(e.price)}</span>`:""}<span class="chip">${esc(e.category||"ostatní")}</span>${tagHtml(e.tags,evTime(e))}</div>${e.description?`<p>${esc(e.description)}</p>`:""}<div class="m" style="margin-top:4px"><span>Zdroj: ${link(e.source_url,e.source)}</span></div>${addBtn("e"+e.id)}</div></article>`;
  });
  return{rows,h,empty:D.events.length?"V tomto termínu a okruhu nic není. Zkus delší období nebo větší okruh.":"Zatím tu nejsou žádné akce."};
 }
@@ -249,17 +266,20 @@ function renderPlaces(k){
   if(p.category!=last){h+=`<h2 class="day">${esc(p.category[0].toUpperCase()+p.category.slice(1))}</h2>`;last=p.category}
   const ttl=okUrl(p.url)?`<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.name)}</a>`:esc(p.name);
   const week=Object.keys(DSHORT).map(k2=>`<span><b>${DSHORT[k2]}</b> ${esc(p.hours?.[k2]||"—")}</span>`).join("");
-  h+=`<article class="it" data-i="${i}"><div class="t ${st.cls}" style="font-size:15px">${esc(st.txt)}<small>${esc(st.sub)}</small></div><div><h3>${ttl}</h3><div class="m"><span>${esc([p.town,p.address].filter(Boolean).join(", ")||"")}</span>${dist(d)}${p.price?`<span>${esc(p.price)}</span>`:""}${tagHtml(p.tags,plTime(p,day))}</div>${p.note?`<p>${esc(p.note)}</p>`:""}${(p.closures||[]).length?`<p class="m">Mimořádně zavřeno: ${p.closures.map(c=>esc(fmt(c.from)+(c.to!=c.from?" – "+fmt(c.to):"")+(c.note?" ("+c.note+")":""))).join(", ")}</p>`:""}<div class="week">${week}</div><div class="m" style="margin-top:4px"><span>Zdroj: ${link(p.source_url,p.source)}</span></div></div></article>`;
+  h+=`<article class="it" data-i="${i}"><div class="t ${st.cls}" style="font-size:15px">${esc(st.txt)}<small>${esc(st.sub)}</small></div><div><h3>${ttl}</h3><div class="m"><span>${esc([p.town,p.address].filter(Boolean).join(", ")||"")}</span>${dist(d)}${p.price?`<span>${esc(p.price)}</span>`:""}${tagHtml(p.tags,plTime(p,day))}</div>${p.note?`<p>${esc(p.note)}</p>`:""}${(p.closures||[]).length?`<p class="m">Mimořádně zavřeno: ${p.closures.map(c=>esc(fmt(c.from)+(c.to!=c.from?" – "+fmt(c.to):"")+(c.note?" ("+c.note+")":""))).join(", ")}</p>`:""}<div class="week">${week}</div><div class="m" style="margin-top:4px"><span>Zdroj: ${link(p.source_url,p.source)}</span></div>${addBtn("p"+p.id)}</div></article>`;
  });
  return{rows,h,empty:D.places.length?"V tomto okruhu a kategorii nic není.":"Zatím tu nejsou žádná místa. Přidej dole web bazénu, sauny, kina nebo lezecké stěny."};
 }
 function link(u,t){return okUrl(u)?`<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t||"web")}</a>`:esc(t||"")}
 
+let LAST=null;
 function render(fit){
- const k=ctx(),R=tab=="ev"?renderEvents(k):renderPlaces(k);
- $("#list").innerHTML=R.rows.length?R.h:`<div class="empty"><p>${esc(R.empty)}</p></div>`;
- drawMap(R.rows,k,fit);
- $$("#list .it").forEach(el=>el.onclick=ev=>{if(ev.target.closest("a"))return;const x=R.rows[+el.dataset.i];if(x.p&&map){map.setView(x.p,14);x.m?.openPopup();$("#map").scrollIntoView({behavior:"smooth",block:"nearest"})}});
+ const k=ctx(),R=tab=="ev"?renderEvents(k):tab=="pl"?renderPlaces(k):renderPlan(k);LAST=R;
+ $("#list").innerHTML=R.rows.length||R.always?R.h:`<div class="empty"><p>${esc(R.empty)}</p></div>`;
+ drawMap(R.rows,k,fit&&tab!="my");
+ if(tab=="my"&&fit){const pts=R.rows.filter(x=>x.p).map(x=>x.p);if(pts.length&&map)map.fitBounds(pts,{padding:[30,30],maxZoom:12})}
+ $("#mycount").textContent=livePlan().length||"";
+ $$("#list .it").forEach(el=>el.onclick=ev=>{if(ev.target.closest("a,button,input,textarea,select,.addf"))return;const x=R.rows[+el.dataset.i];if(x.p&&map){map.setView(x.p,14);x.m?.openPopup();$("#map").scrollIntoView({behavior:"smooth",block:"nearest"})}});
 }
 function drawMap(rows,k,fit){
  if(!window.L)return;
@@ -270,10 +290,126 @@ function drawMap(rows,k,fit){
  for(const x of rows){if(!x.p)continue;
   const key=x.p.join(),o=(seen[key]=(seen[key]||0)+1)-1,p=[x.p[0]+o*0.0006,x.p[1]+o*0.0009];
   const ev=tab=="ev",it=x.x;
+  if(tab=="my"){x.m=L.circleMarker(p,{radius:8,color:"#fff",weight:2,fillColor:"#e8a33d",fillOpacity:1}).bindPopup(`<b>${esc(it.title)}</b><br>${esc(it.date?fmt(it.date,true):it.when||"někdy")}`).addTo(layer);continue}
   const txt=ev?`<b>${esc(it.title)}</b><br>${esc(fmt(it.date_start))}${it.time?" "+esc(it.time):""} · ${esc(it.town||"")}`:`<b>${esc(it.name)}</b><br>${esc(it.category)} · ${esc(x.st.txt)}`;
   x.m=L.circleMarker(p,{radius:7,color:"#fff",weight:2,fillColor:ev?"#7a1236":(x.st.open?"#1d8a4a":"#8a7a80"),fillOpacity:.95}).bindPopup(txt).addTo(layer);
  }
  if(fit)circle?map.fitBounds(circle.getBounds()):map.setView(k.c,9);
+}
+
+/* ---- Můj kalendář ---- */
+// Ukládá se hned v tomto prohlížeči; s GitHub klíčem se sdílí mezi zařízeními
+// přes soukromý (secret) gist na tvém GitHub účtu.
+const PK="akce-plan",TK="akce-gh-token",GK="akce-gist";
+const ls={get:k=>{try{return localStorage.getItem(k)}catch{return null}},set:(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch{}}};
+let PLAN=(()=>{try{return JSON.parse(ls.get(PK)||"[]")}catch{return[]}})();
+const livePlan=()=>PLAN.filter(x=>!x.deleted);
+function savePlan(){ls.set(PK,JSON.stringify(PLAN));queueSync()}
+function upsert(it){it.updated=Date.now();const i=PLAN.findIndex(x=>x.id==it.id);i<0?PLAN.push(it):PLAN[i]=it;savePlan();render()}
+const inPlan=key=>livePlan().some(x=>x.key==key);
+const addBtn=key=>`<button class="add${inPlan(key)?" in":""}" data-add="${esc(key)}">${inPlan(key)?"✓ V kalendáři":"+ Do kalendáře"}</button>`;
+
+function addForm(el,x){
+ const isEv=tab=="ev",it=x.x,day=isEv?(x.day||it.date_start):($("#from").value||"");
+ const f=document.createElement("div");f.className="addf";
+ f.innerHTML=`<label>Den <input type="date" class="d" value="${esc(isEv?day:"")}"></label>${isEv?"":`<label>…nebo kdy zhruba <input class="w" placeholder="např. léto, v červenci"></label>`}<label>Poznámka <input class="n" placeholder="s kým, co vzít…"></label><div class="row"><button class="go s">Uložit</button><button class="c">Zrušit</button></div>`;
+ el.after(f);f.querySelector(isEv?".n":".d").focus();
+ f.querySelector(".c").onclick=()=>f.remove();
+ f.querySelector(".s").onclick=()=>{
+  const date=f.querySelector(".d").value||null,when=f.querySelector(".w")?.value.trim()||null,note=f.querySelector(".n").value.trim()||null;
+  if(!isEv&&!date&&!when){f.querySelector(".w").placeholder="vyplň den nebo kdy";f.querySelector(".w").focus();return}
+  const base=isEv?{kind:"event",key:"e"+it.id,title:it.title,time:it.time,town:it.town,venue:it.venue,url:it.url||it.source_url,category:it.category,date_end:it.date_end}
+                 :{kind:"place",key:"p"+it.id,title:it.name,town:it.town,venue:it.address,url:it.url||it.source_url,category:it.category,hours:it.hours};
+  upsert({...base,id:base.key+"|"+(date||when||Date.now()),lat:x.p?.[0]??null,lon:x.p?.[1]??null,date,when:date?null:when,note,done:false,added:Date.now()});
+ };
+}
+$("#list").addEventListener("click",e=>{
+ const b=e.target.closest("button[data-add]");if(b&&LAST){const el=b.closest(".it");if(el.nextElementSibling?.classList.contains("addf"))return;addForm(el,LAST.rows[+el.dataset.i]);return}
+ const a=e.target.closest("button[data-act]");if(!a)return;
+ const it=PLAN.find(x=>x.id==a.dataset.id);if(!it)return;
+ if(a.dataset.act=="done")upsert({...it,done:!it.done});
+ if(a.dataset.act=="del"){if(a.dataset.sure!="1"){a.dataset.sure="1";a.textContent="Opravdu?";return}upsert({id:it.id,deleted:true})}
+ if(a.dataset.act=="ics")ics([it]);
+});
+
+function renderPlan(k){
+ const items=livePlan(),rows=items.map(x=>({x,p:typeof x.lat=="number"?[x.lat,x.lon]:where(x),d:null}));
+ const up=rows.filter(r=>r.x.date&&(r.x.date_end||r.x.date)>=today).sort((a,b)=>(a.x.date+(a.x.time||"")).localeCompare(b.x.date+(b.x.time||"")));
+ const some=rows.filter(r=>!r.x.date).sort((a,b)=>(a.x.when||"").localeCompare(b.x.when||"","cs")||a.x.title.localeCompare(b.x.title,"cs"));
+ const past=rows.filter(r=>r.x.date&&(r.x.date_end||r.x.date)<today).sort((a,b)=>b.x.date.localeCompare(a.x.date));
+ const ordered=[...up,...some,...past];
+ $("#sum").textContent=`${up.length} naplánováno · ${some.length} někdy · ${past.length} proběhlo`;
+ const one=(r,i)=>{const x=r.x,hrs=x.kind=="place"&&x.date&&x.hours?x.hours[DK[parseD(x.date).getDay()]]:null;
+  return `<article class="it${x.done?" done":""}" data-i="${i}"><div class="t">${esc(x.time||(x.date?fmt(x.date):"—"))}</div><div><h3>${okUrl(x.url)?`<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title)}</a>`:esc(x.title)}</h3><div class="m"><span>${esc([x.town,x.venue].filter(Boolean).join(", "))}</span>${x.when?`<span>${esc(x.when)}</span>`:""}${hrs?`<span>otevřeno ${esc(hrs)}</span>`:""}${x.category?`<span class="chip">${esc(x.category)}</span>`:""}</div>${x.note?`<p>${esc(x.note)}</p>`:""}<div class="acts"><button data-act="done" data-id="${esc(x.id)}">${x.done?"Vrátit":"✓ Hotovo"}</button>${x.date?`<button data-act="ics" data-id="${esc(x.id)}">Do kalendáře v telefonu</button>`:""}<button data-act="del" data-id="${esc(x.id)}">Odebrat</button></div></div></article>`};
+ let h=planTools(),i=0,last="";
+ for(const r of up){const t=fmt(r.x.date,true);if(t!=last){h+=`<h2 class="day">${esc(t)}</h2>`;last=t}h+=one(r,i++)}
+ if(some.length){h+=`<h2 class="day">Někdy</h2>`;for(const r of some)h+=one(r,i++)}
+ if(past.length){h+=`<h2 class="day">Už proběhlo</h2>`;for(const r of past)h+=one(r,i++)}
+ if(!items.length)h+=`<div class="empty"><p>Kalendář je zatím prázdný. V záložkách Akce a Kam vyrazit klikni u čehokoli na „+ Do kalendáře“, nebo si nahoře zapiš vlastní plán.</p></div>`;
+ return{rows:ordered,h,always:true};
+}
+function planTools(){
+ const tok=!!ls.get(TK);
+ return `<div class="plan-tools"><details><summary>+ Vlastní plán</summary><div class="addf" id="own"><label>Co <input class="t" placeholder="např. Koupaliště Kraví hora"></label><label>Den <input type="date" class="d"></label><label>…nebo kdy zhruba <input class="w" placeholder="léto, srpen, o prázdninách"></label><label>Obec <input class="o" list="towns" placeholder="nepovinné"></label><label>Poznámka <input class="n"></label><div class="row"><button class="go" id="ownsave">Uložit</button></div></div></details>
+ <div class="row">${livePlan().some(x=>x.date&&x.date>=today)?`<button id="icsall">Vše naplánované do kalendáře v telefonu (.ics)</button>`:""}</div>
+ <details id="syncd"${syncOpen?" open":""}><summary>Stejný kalendář na mobilu i počítači ${tok?"· zapnuto":""}</summary><div id="sync">${esc(syncMsg)}</div>
+ ${tok?`<div class="row" style="margin-top:8px"><button id="syncnow">Synchronizovat teď</button><button id="syncoff">Vypnout na tomto zařízení</button></div>`:
+ `<ol><li>Na GitHubu: fotka vpravo nahoře → <b>Settings</b> → úplně dole <b>Developer settings</b> → <b>Personal access tokens</b> → <b>Fine-grained tokens</b> → <b>Generate new token</b>.</li><li>Název např. <i>muj kalendar</i>, platnost třeba 1 rok. V části <b>Permissions</b> → <b>Account</b> přidej <b>Gists</b> a nastav <b>Read and write</b>. Nic jiného.</li><li><b>Generate token</b>, zkopíruj ho a vlož sem. Totéž pak udělej na druhém zařízení (stejný klíč můžeš použít znovu).</li></ol>
+ <div class="row"><input id="tok" type="password" placeholder="github_pat_…" style="flex:1;min-width:200px"><button class="go" id="tokok">Zapnout</button></div>
+ <p style="font-size:13px;color:var(--mut);margin:8px 0 0">Kalendář se uloží jako soukromý gist na tvém GitHub účtu. Klíč zůstává jen v tomto prohlížeči.</p>`}</div></details></div>`;
+}
+$("#list").addEventListener("click",e=>{
+ const id=e.target.id;
+ if(id=="ownsave"){const f=$("#own"),t=f.querySelector(".t").value.trim(),date=f.querySelector(".d").value||null,when=f.querySelector(".w").value.trim()||null,town=f.querySelector(".o").value.trim()||null;
+  if(!t){f.querySelector(".t").focus();return}
+  const key="o"+Date.now();upsert({kind:"own",key,id:key,title:t,date,when:date?null:(when||"někdy"),town,note:f.querySelector(".n").value.trim()||null,lat:null,lon:null,done:false,added:Date.now()})}
+ if(id=="icsall")ics(livePlan().filter(x=>x.date&&x.date>=today));
+ if(id=="tokok"){const v=$("#tok").value.trim();if(!v)return;ls.set(TK,v);ls.set(GK,null);sync(true)}
+ if(id=="syncnow")sync(true);
+ if(id=="syncoff"){ls.set(TK,null);ls.set(GK,null);syncMsg="Synchronizace vypnuta, kalendář zůstává v tomto zařízení.";render()}
+});
+
+/* synchronizace přes soukromý gist */
+let syncMsg="",syncT=null,syncing=false,syncOpen=false;
+$("#list").addEventListener("toggle",e=>{if(e.target.id=="syncd")syncOpen=e.target.open},true);
+function queueSync(){clearTimeout(syncT);if(ls.get(TK))syncT=setTimeout(()=>sync(),1500)}
+async function gh(path,opt={}){
+ const r=await fetch("https://api.github.com"+path,{...opt,headers:{Authorization:"Bearer "+ls.get(TK),Accept:"application/vnd.github+json",...(opt.body?{"Content-Type":"application/json"}:{})}});
+ if(r.status==401)throw new Error("klíč nefunguje nebo vypršel");if(r.status==403||r.status==404)throw new Error("klíč nemá oprávnění Gists (Read and write)");
+ if(!r.ok)throw new Error("GitHub odpověděl "+r.status);return r.json();
+}
+async function gistId(){
+ let id=ls.get(GK);if(id)return id;
+ const list=await gh("/gists?per_page=100"),g=list.find(g=>g.description=="akce-brno-muj-kalendar");
+ id=g?g.id:(await gh("/gists",{method:"POST",body:JSON.stringify({description:"akce-brno-muj-kalendar",public:false,files:{"plan.json":{content:"[]"}}})})).id;
+ ls.set(GK,id);return id;
+}
+async function sync(show){
+ if(!ls.get(TK)||syncing)return;syncing=true;
+ if(show){syncMsg="Synchronizuji…";if(tab=="my")render()}
+ try{
+  const id=await gistId(),g=await gh("/gists/"+id);
+  let remote=[];try{remote=JSON.parse(g.files?.["plan.json"]?.content||"[]")}catch{}
+  const m=new Map();for(const x of [...remote,...PLAN]){const o=m.get(x.id);if(!o||(x.updated||0)>(o.updated||0))m.set(x.id,x)}
+  const old=Date.now()-90*864e5;PLAN=[...m.values()].filter(x=>!(x.deleted&&(x.updated||0)<old));
+  ls.set(PK,JSON.stringify(PLAN));
+  await gh("/gists/"+id,{method:"PATCH",body:JSON.stringify({files:{"plan.json":{content:JSON.stringify(PLAN)}}})});
+  syncMsg="Synchronizováno "+new Date().toLocaleTimeString("cs-CZ",{hour:"2-digit",minute:"2-digit"});
+ }catch(e){syncMsg="Synchronizace selhala: "+e.message}
+ syncing=false;render();
+}
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState=="visible")sync()});
+
+/* export do kalendáře v telefonu (.ics) */
+function ics(items){
+ const e=s=>String(s||"").replace(/\\/g,"\\\\").replace(/[,;]/g,m=>"\\"+m).replace(/\n/g,"\\n");
+ const d=s=>s.replace(/-/g,""),nx=s=>iso(addD(parseD(s),1)).replace(/-/g,"");
+ const ev=items.map(x=>{let t;
+  if(x.time){const[h,m]=x.time.split(":").map(Number),end=`${pad(Math.min(h+2,23))}${pad(m)}00`;t=`DTSTART:${d(x.date)}T${pad(h)}${pad(m)}00\r\nDTEND:${d(x.date)}T${end}`}
+  else t=`DTSTART;VALUE=DATE:${d(x.date)}\r\nDTEND;VALUE=DATE:${nx(x.date_end&&x.date_end>x.date?x.date_end:x.date)}`;
+  return `BEGIN:VEVENT\r\nUID:${e(x.id)}@akce-brno\r\nDTSTAMP:${new Date().toISOString().replace(/[-:]/g,"").slice(0,15)}Z\r\n${t}\r\nSUMMARY:${e(x.title)}\r\nLOCATION:${e([x.venue,x.town].filter(Boolean).join(", "))}\r\nDESCRIPTION:${e([x.note,x.url].filter(Boolean).join("\n"))}\r\nEND:VEVENT`}).join("\r\n");
+ const blob=new Blob([`BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//akce-brno//CZ\r\n${ev}\r\nEND:VCALENDAR\r\n`],{type:"text/calendar"});
+ const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=items.length==1?"akce.ics":"muj-kalendar.ics";document.body.append(a);a.click();a.remove();
 }
 
 /* ---- přidání webu přes GitHub issue ---- */
@@ -312,7 +448,7 @@ Promise.all([fetch("data/events.json",{cache:"no-cache"}).then(r=>r.json()),fetc
  $("#center").value=t[pref.c]?pref.c:"Brno";
  if(d.updated)$("#upd").textContent=`${D.events.length} akcí a ${D.places.length} míst · aktualizováno ${new Date(d.updated).toLocaleString("cs-CZ",{day:"numeric",month:"numeric",hour:"2-digit",minute:"2-digit"})}`;
  $("#srcs").innerHTML=D.sources.length?D.sources.map(s=>`<div><b>${link(s.url,s.name)}</b><span>${s.events} akcí, ${s.places} míst</span>${s.error?`<span class="err">chyba: ${esc(s.error)}</span>`:""}${s.url?`<button data-u="${esc(s.url)}" data-n="${esc(s.name)}">Odebrat</button>`:""}</div>`).join(""):"<p>Automat ještě neproběhl.</p>";
- setTab(pref.t=="pl"?"pl":"ev");
+ setTab(["pl","my"].includes(pref.t)?pref.t:"ev");sync();
 }).catch(e=>{$("#sum").textContent="Data se nepodařilo načíst: "+e.message});
 }
 </script>
