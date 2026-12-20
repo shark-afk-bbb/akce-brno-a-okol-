@@ -23,7 +23,7 @@ import sys
 import time
 import unicodedata
 from pathlib import Path
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import requests
 import yaml
@@ -48,6 +48,7 @@ MAX_IMAGES = int(SETTINGS.get("max_images", 6))
 MAX_LINKS = int(SETTINGS.get("max_links", 4))
 MAX_DEPTH = int(SETTINGS.get("max_depth", 3))
 MAX_PAGES = int(SETTINGS.get("max_pages", 15))
+MAX_NEXT = int(SETTINGS.get("max_next_pages", 10))
 CHUNK = 20000
 
 # Značky, které přiděluje Claude (seznam se dá změnit v sources.yaml → settings.tags).
@@ -158,6 +159,51 @@ LINK_SKIP = re.compile(r"mailto:|tel:|javascript:|#$|login|prihlas|přihlás|gdp
                        r"\.(pdf|jpe?g|png|webp|gif|docx?|xlsx?|zip)(\?|$)", re.I)
 
 
+# ---------- stránkování (další strana výpisu) ----------
+PAGE_PARAMS = ("page", "stranka", "strana", "str", "p", "pg", "paged", "pagenum", "list", "start", "offset")
+NEXT_TEXT = re.compile(r"^(další|dalsi|následující|nasledujici|další strana|další stránka|další akce|"
+                       r"další události|zobrazit další|načíst další|next|next page|older events|"
+                       r"»|›|>|>>|→)\W*$", re.I)
+
+
+def page_number(url: str) -> int:
+    q = parse_qs(urlparse(url).query)
+    for k in PAGE_PARAMS:
+        if k in q and q[k][0].isdigit():
+            return int(q[k][0])
+    m = re.search(r"/(?:page|strana|stranka)[/-](\d+)/?$", urlparse(url).path)
+    return int(m[1]) if m else 1
+
+
+def find_next(soup: BeautifulSoup, base: str) -> str | None:
+    """Odkaz na další stranu výpisu: rel="next", tlačítko „Další“ / „»“,
+    nebo číslo o jedna vyšší než aktuální strana."""
+    host = urlparse(base).netloc
+    ok = lambda h: h.startswith("http") and urlparse(h).netloc == host and h.split("#")[0] != base.split("#")[0]
+    for t in soup.find_all(["a", "link"], rel=True, href=True):
+        rel = t.get("rel") if isinstance(t.get("rel"), list) else [t.get("rel")]
+        if "next" in [str(r).lower() for r in rel]:
+            h = urljoin(base, t["href"])
+            if ok(h):
+                return h
+    nxt = str(page_number(base) + 1)
+    by_num = None
+    for a in soup.find_all("a", href=True):
+        h = urljoin(base, a["href"])
+        if not ok(h):
+            continue
+        txt = a.get_text(" ", strip=True)
+        label = " ".join([txt, a.get("aria-label") or "", a.get("title") or ""]).strip()
+        cls = " ".join(a.get("class") or []) + " " + " ".join(a.parent.get("class") or [])
+        if NEXT_TEXT.match(txt) or re.search(r"další stran|dalsi stran|next page|^next$", label, re.I) \
+                or (re.search(r"\bnext\b|dalsi|další", cls, re.I) and not txt.isdigit()):
+            if not re.search(r"předchozí|predchozi|prev|zpět|starší|«|‹", label, re.I):
+                return h
+        if txt == nxt and page_number(h) == int(nxt):
+            by_num = by_num or h
+    return by_num
+
+
 def find_subpages(soup: BeautifulSoup, base: str, src: dict, min_score: int = 1) -> list[str]:
     """Najde na stránce odkazy jako „Akce“, „Kalendář akcí“, „Kultura“, „Otevírací doba“
     vedoucí na stejný web a vrátí nejslibnější z nich."""
@@ -168,6 +214,11 @@ def find_subpages(soup: BeautifulSoup, base: str, src: dict, min_score: int = 1)
         if not h.startswith("http") or LINK_SKIP.search(h) or h.rstrip("/") == base.split("#")[0].rstrip("/"):
             continue
         if urlparse(h).netloc.removeprefix("www.") != host:
+            continue
+        # odkazy stránkování (jiná strana téhož výpisu) řeší find_next, ne podstránky
+        if urlparse(h).path.rstrip("/") == urlparse(base).path.rstrip("/") \
+                or re.search(r"/(page|strana|stranka)[/-]\d+/?$", urlparse(h).path) \
+                or a.get_text(strip=True).isdigit():
             continue
         label = " ".join([a.get_text(" ", strip=True), a.get("title") or "", urlparse(h).path.replace("-", " ").replace("_", " ")])
         score = 3 * len(LINK_STRONG.findall(label)) + len(LINK_WEAK.findall(label))
@@ -470,7 +521,7 @@ def file_context(file_url: str, r: requests.Response, page_url: str = "", page_t
     return "; ".join(parts)
 
 
-def read_page(url: str, src: dict, depth: int, seen: set) -> tuple[dict, list[str]]:
+def read_page(url: str, src: dict, depth: int, seen: set) -> tuple[dict, list[str], str | None]:
     """Přečte jednu stránku (i s jejími PDF a plakáty). Vrátí nalezené akce/místa
     a odkazy typu „Akce“ / „Kalendář akcí“, kam se dá jít dál."""
     out = dict(events=[], places=[])
@@ -478,9 +529,9 @@ def read_page(url: str, src: dict, depth: int, seen: set) -> tuple[dict, list[st
     k = kind_of(r.content, r.headers.get("content-type", ""), url)
     name = urlparse(url).path.rsplit("/", 1)[-1] or url
     if k == "pdf":
-        return read_pdf(r.content, src, name, file_context(url, r)), []
+        return read_pdf(r.content, src, name, file_context(url, r)), [], None
     if k == "image":
-        return read_image(r.content, src, name, file_context(url, r)), []
+        return read_image(r.content, src, name, file_context(url, r)), [], None
     if not r.encoding or r.encoding.lower() == "iso-8859-1":
         r.encoding = r.apparent_encoding
     soup = BeautifulSoup(r.text, "html.parser")
@@ -493,6 +544,8 @@ def read_page(url: str, src: dict, depth: int, seen: set) -> tuple[dict, list[st
     follow = src.get("follow_links", True) and depth < int(src.get("max_depth", MAX_DEPTH))
     # na hlubších úrovních jen silné odkazy (akce, kalendář, pozvánky…), ať se web neprochází celý
     subs = find_subpages(soup, url, src, min_score=1 if depth == 0 else 3) if follow else []
+    # další strana výpisu – hledat dřív, než html_text upraví odkazy
+    nxt = find_next(soup, url) if src.get("pagination", True) and "{page}" not in (src.get("url") or "") else None
     text = html_text(soup, url)
     if len(out["events"]) < 3 and len(text) > 80:
         merge(out, read_text(text, src, "text stránky" if depth == 0 else f"podstránka {name}"))
@@ -510,7 +563,7 @@ def read_page(url: str, src: dict, depth: int, seen: set) -> tuple[dict, list[st
             log(f"   ! obrázek {i}: {e}")
     if len(out["events"]) >= 5 and src.get("follow_links") is not True:
         subs = []  # stránka sama je kalendář akcí – dál netřeba
-    return out, subs
+    return out, subs, nxt
 
 
 def from_url(url: str, src: dict) -> dict:
@@ -520,20 +573,34 @@ def from_url(url: str, src: dict) -> dict:
     seen = {url.rstrip("/")}
     queue = [(url, 0)]
     budget = int(src.get("max_pages", MAX_PAGES))
+    next_left = int(src.get("max_next_pages", MAX_NEXT))
+    today = TODAY.isoformat()
     while queue and budget > 0:
-        u, depth = queue.pop(0)
-        budget -= 1
-        if depth:
-            log(f"   {'  ' * depth}↳ úroveň {depth}: {u}")
+        u, depth, *pg = queue.pop(0)
+        if pg:  # další strana výpisu – nepočítá se do max_pages, má vlastní limit
+            log(f"   {'  ' * depth}→ strana {pg[0]}: {u}")
             time.sleep(1.5)
+        else:
+            budget -= 1
+            if depth:
+                log(f"   {'  ' * depth}↳ úroveň {depth}: {u}")
+                time.sleep(1.5)
         try:
-            found, subs = read_page(u, src, depth, seen)
+            found, subs, nxt = read_page(u, src, depth, seen)
         except Exception as e:
-            if depth == 0:
+            if depth == 0 and not pg:
                 raise
             log(f"   ! {u}: {e}")
             continue
         merge(out, found)
+        # na další stranu jen když tahle strana měla budoucí akce (jinak jde o archiv)
+        future = any(str(e.get("date_end") or e.get("date_start") or "") >= today for e in found["events"])
+        if nxt and next_left > 0 and (future or found["places"]) and nxt.rstrip("/") not in seen:
+            next_left -= 1
+            seen.add(nxt.rstrip("/"))
+            queue.insert(0, (nxt, depth, (pg[0] if pg else 1) + 1))
+        elif nxt and next_left == 0:
+            log(f"   (dosažen limit {src.get('max_next_pages', MAX_NEXT)} dalších stran)")
         for s in subs:
             if s.rstrip("/") not in seen:
                 seen.add(s.rstrip("/"))
