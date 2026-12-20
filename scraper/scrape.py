@@ -41,7 +41,16 @@ FILES_DIR = ROOT / "pdf"
 
 TODAY = dt.date.today()
 DAYS_AHEAD = int(SETTINGS.get("days_ahead", 120))
-MODEL = SETTINGS.get("model", "claude-haiku-5-5")
+# Kdo čte weby: "github" = GitHub Models (zdarma, bez klíče, ~150 dotazů denně),
+# "anthropic" = Claude přes placený klíč ANTHROPIC_API_KEY.
+PROVIDER = str(SETTINGS.get("provider") or ("anthropic" if os.environ.get("ANTHROPIC_API_KEY") else "github")).lower()
+_m = str(SETTINGS.get("model") or "")
+if PROVIDER == "github":
+    MODEL = _m if "/" in _m else "openai/gpt-4.1-mini"
+    MODEL_FALLBACKS = [MODEL, "openai/gpt-4.1-mini", "openai/gpt-4o-mini", "openai/gpt-4.1-nano"]
+else:
+    MODEL = _m if _m and "/" not in _m else "claude-haiku-5-5"
+    MODEL_FALLBACKS = [MODEL]
 MAX_CHUNKS = int(SETTINGS.get("max_chunks", 6))
 MAX_PDFS = int(SETTINGS.get("max_pdfs", 3))
 MAX_IMAGES = int(SETTINGS.get("max_images", 6))
@@ -49,7 +58,7 @@ MAX_LINKS = int(SETTINGS.get("max_links", 4))
 MAX_DEPTH = int(SETTINGS.get("max_depth", 3))
 MAX_PAGES = int(SETTINGS.get("max_pages", 15))
 MAX_NEXT = int(SETTINGS.get("max_next_pages", 10))
-CHUNK = 20000
+CHUNK = 20000 if PROVIDER == "anthropic" else 9000  # GitHub Models mají menší limit délky dotazu
 
 # Značky, které přiděluje Claude (seznam se dá změnit v sources.yaml → settings.tags).
 # Denní dobu (dopoledne / přes den / večer) počítá aplikace sama z času a otvírací doby.
@@ -351,42 +360,105 @@ Význam: „ve dvou“ = hodí se pro pár (rande, výlet ve dvou); „více lid
 Další pravidla: lat/lon jsou přibližné souřadnice místa či obce (WGS84). {town_rule} Brněnské městské části piš jako town (např. Brno-Líšeň). Opakované akce rozepiš do jednotlivých termínů (nejvýš 20 na akci), u kina každé promítání (nejvýš 60 celkem). Nic si nevymýšlej; čti pozorně i text na obrázcích a plakátech. Když nic nenajdeš, vrať {{"events":[],"places":[]}}."""
 
 
+RATE_LIMITED = False  # denní limit zdarma vyčerpán – dál už se dnes nečte
+
+
+def friendly(status: int, text: str) -> str:
+    t = text.lower()
+    if "credit balance" in t:
+        return "na účtu console.anthropic.com došel kredit (Billing)"
+    if status == 429 or "rate limit" in t or "ratelimit" in t:
+        return "denní limit dotazů zdarma je vyčerpaný – zbytek se načte při dalším běhu"
+    if PROVIDER == "github" and status in (401, 403):
+        return "chybí oprávnění „models: read“ v .github/workflows/update.yml (permissions) nebo GITHUB_TOKEN v env"
+    if status in (401, 403) or "authentication" in t:
+        return "klíč ANTHROPIC_API_KEY je neplatný – vytvoř nový"
+    if status == 413 or "too large" in t or "tokens_limit" in t or "max size" in t:
+        return "kus textu byl pro bezplatný model moc dlouhý"
+    return text[:160]
+
+
+def call_github(blocks: list[dict], prompt: str) -> str:
+    """GitHub Models (OpenAI-kompatibilní API) – v GitHub Actions stačí GITHUB_TOKEN s models: read."""
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if not token:
+        raise ApiError(401, "chybí GITHUB_TOKEN")
+    content = []
+    for b in blocks:
+        if b["type"] == "text":
+            content.append({"type": "text", "text": b["text"]})
+        elif b["type"] == "image":
+            content.append({"type": "image_url", "image_url": {
+                "url": f"data:{b['source']['media_type']};base64,{b['source']['data']}", "detail": "high"}})
+    content.append({"type": "text", "text": prompt})
+    last = None
+    for model in dict.fromkeys(MODEL_FALLBACKS):
+        r = requests.post("https://models.github.ai/inference/chat/completions", timeout=120,
+                          headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+                                   "Accept": "application/vnd.github+json"},
+                          json={"model": model, "max_tokens": 4000, "temperature": 0,
+                                "messages": [{"role": "user", "content": content}]})
+        if r.ok:
+            return r.json()["choices"][0]["message"]["content"] or ""
+        last = ApiError(r.status_code, r.text[:400])
+        if r.status_code in (400, 404) and ("model" in r.text.lower() and ("unknown" in r.text.lower() or "not found" in r.text.lower() or "unavailable" in r.text.lower())):
+            log(f"   ! model {model} není k dispozici, zkouším další")
+            continue
+        break
+    raise last
+
+
+def call_anthropic(blocks: list[dict], prompt: str) -> str:
+    c = claude()
+    if c is None:
+        raise ApiError(401, "chybí klíč ANTHROPIC_API_KEY (Settings → Secrets and variables → Actions)")
+    try:
+        msg = c.messages.create(model=MODEL, max_tokens=12000, messages=[{
+            "role": "user", "content": blocks + [{"type": "text", "text": prompt}]}])
+    except Exception as e:
+        raise ApiError(getattr(e, "status_code", 500) or 500, str(e)[:400])
+    return "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, text: str):
+        super().__init__(f"{status}: {text}")
+        self.status, self.text = status, text
+
+
 def ask(blocks: list[dict], what: str, src: dict, material: bytes, context: str = "") -> dict:
+    global RATE_LIMITED
     key = hashlib.sha256(MODEL.encode() + str(src.get("town")).encode() + ",".join(TAGS).encode()
                          + context.encode() + material).hexdigest()[:24]
     USED.add(key)
     if key in CACHE:
         return CACHE[key]["r"]
-    c = claude()
-    if c is None:
-        log("   ! chybí ANTHROPIC_API_KEY – obsah nejde přečíst")
-        CLAUDE_ERRORS.append("chybí klíč ANTHROPIC_API_KEY (Settings → Secrets and variables → Actions)")
+    if RATE_LIMITED:
         return dict(events=[], places=[])
-    log(f"   Claude čte: {what}")
-    msg = None
+    log(f"   {'GitHub Models' if PROVIDER == 'github' else 'Claude'} čte: {what}")
+    raw = None
     for attempt in range(3):
         try:
-            msg = c.messages.create(model=MODEL, max_tokens=12000, messages=[{
-                "role": "user", "content": blocks + [{"type": "text", "text": prompt_for(what, src, context)}]}])
+            raw = (call_github if PROVIDER == "github" else call_anthropic)(
+                blocks, prompt_for(what, src, context))
             break
-        except Exception as e:
-            log(f"   ! Claude chyba: {str(e)[:300]}")
-            em = str(e)
-            if "credit balance" in em.lower():
-                em = "na účtu console.anthropic.com došel kredit (Billing)"
-            elif getattr(e, "status_code", 0) == 401 or "authentication" in em.lower():
-                em = "klíč ANTHROPIC_API_KEY je neplatný – vytvoř nový"
-            elif "model" in em.lower() and getattr(e, "status_code", 0) == 404:
-                em = f"model {MODEL} neexistuje – změň settings.model v sources.yaml"
-            CLAUDE_ERRORS.append("Claude: " + em[:160])
-            if getattr(e, "status_code", 0) in (401, 403):
+        except ApiError as e:
+            log(f"   ! chyba modelu: {e}")
+            CLAUDE_ERRORS.append(friendly(e.status, e.text))
+            if e.status == 429 and attempt == 0 and "per minute" in e.text.lower():
+                time.sleep(65)  # minutový limit – chvíli počkat
+                continue
+            if e.status == 429:
+                RATE_LIMITED = True
                 break
-            if getattr(e, "status_code", 500) == 400:
+            if e.status in (400, 401, 403, 404, 413):
                 break
             time.sleep(10 * (attempt + 1))
-    if msg is None:
+        except Exception as e:
+            log(f"   ! chyba spojení: {e}")
+            time.sleep(10 * (attempt + 1))
+    if raw is None:
         return dict(events=[], places=[])
-    raw = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
     a, b = raw.find("{"), raw.rfind("}")
     try:
         r = json.loads(raw[a:b + 1]) if a >= 0 and b > a else {}
@@ -407,12 +479,41 @@ def read_text(text: str, src: dict, what: str) -> dict:
     return out
 
 
+def pdf_pages_as_images(data: bytes, max_pages: int) -> list[bytes]:
+    import pypdfium2 as pdfium
+    doc, out = pdfium.PdfDocument(data), []
+    for i in range(min(len(doc), max_pages)):
+        img = doc[i].render(scale=1.6).to_pil().convert("RGB")
+        img.thumbnail((1600, 1600))
+        b = io.BytesIO()
+        img.save(b, "JPEG", quality=80)
+        out.append(b.getvalue())
+    return out
+
+
 def read_pdf(data: bytes, src: dict, name: str, context: str = "") -> dict:
-    """PDF jde Claudovi celé – přečte i naskenované stránky. Velké PDF jen jako text."""
+    """Claude dostane PDF celé. GitHub Models dostanou text; naskenované PDF
+    (bez textu) se převede na obrázky stránek a ty se přečtou jako plakáty."""
     try:
-        pages = len(PdfReader(io.BytesIO(data)).pages)
+        reader = PdfReader(io.BytesIO(data))
+        pages = len(reader.pages)
     except Exception:
-        pages = 0
+        reader, pages = None, 0
+    if PROVIDER == "github":
+        text = "\n\n".join((p.extract_text() or "") for p in reader.pages) if reader else ""
+        if pages and len(text.strip()) / max(pages, 1) > 150:
+            return read_text(f"[{context}]\n" + text if context else text, src, f"text z PDF {name}")
+        out = dict(events=[], places=[])
+        try:
+            imgs = pdf_pages_as_images(data, int(SETTINGS.get("max_pdf_pages_as_images", 4)))
+        except Exception as e:
+            log(f"   ! PDF {name} nejde převést na obrázky: {e}")
+            return out
+        for i, im in enumerate(imgs, 1):
+            block = {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                 "data": base64.b64encode(im).decode()}}
+            merge(out, ask([block], f"PDF {name}, strana {i} (naskenovaná)", src, im, context))
+        return out
     if len(data) < 30_000_000 and 0 < pages <= 90:
         block = {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
                                                 "data": base64.b64encode(data).decode()}}
@@ -667,6 +768,13 @@ def main():
                   and (x.get("date_end") or x["date_start"]) >= TODAY.isoformat()]
             pl = [x for x in old.get("places", []) if x.get("source") == src["name"]]
             err = str(e)[:200]
+        if RATE_LIMITED and CLAUDE_ERRORS:
+            # limit zdarma vyčerpán – nechat i akce z minula, ať zdroj nezmizí
+            keep = {x["id"] for x in ev}
+            ev += [x for x in old.get("events", []) if x.get("source") == src["name"] and x["id"] not in keep
+                   and (x.get("date_end") or x["date_start"]) >= TODAY.isoformat()]
+            keep = {x["id"] for x in pl}
+            pl += [x for x in old.get("places", []) if x.get("source") == src["name"] and x["id"] not in keep]
         log(f"   {len(ev)} akcí, {len(pl)} míst")
         events += ev
         places += pl
