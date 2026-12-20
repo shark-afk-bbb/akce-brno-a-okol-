@@ -51,3 +51,7 @@ sources:
   - name: "Filharmonie Brno (Besední dům)"
     url: "https://filharmonie-brno.cz/kompletni-program/"
     town: "Brno"
+
+  - name: "Cabaret"
+    url: "https://www.cabaretdespeches.com/program/?jsf=jet-engine:Události&meta=datum!date:2027.1.1-2027.1.31"
+    town: "Brno"

@@ -1,33 +1,50 @@
 {
- "updated": "2026-12-20T12:21:10+00:00",
+ "updated": "2026-12-20T12:30:13+00:00",
+ "tags": [
+  "ve dvou",
+  "více lidí",
+  "s dětmi",
+  "venku",
+  "uvnitř",
+  "zdarma",
+  "aktivně",
+  "v klidu"
+ ],
  "sources": [
   {
    "name": "Kudy z nudy – Brno a okolí",
    "url": "https://www.kudyznudy.cz/kalendar-akci/jihomoravsky-kraj/brno-a-okoli?stranka=1",
    "events": 0,
    "places": 0,
-   "error": null
+   "error": "chybí klíč ANTHROPIC_API_KEY (Settings → Secrets and variables → Actions)"
   },
   {
    "name": "Kudy z nudy – Jihomoravský kraj",
    "url": "https://www.kudyznudy.cz/kalendar-akci/jihomoravsky-kraj?stranka=1",
    "events": 0,
    "places": 0,
-   "error": null
+   "error": "chybí klíč ANTHROPIC_API_KEY (Settings → Secrets and variables → Actions)"
   },
   {
    "name": "kudyznudy.cz/kalendar-akci/jihomoravsky-kraj/brno-a-okoli",
    "url": "https://www.kudyznudy.cz/kalendar-akci/jihomoravsky-kraj/brno-a-okoli?datum=2026-12-20,2028-01-31",
    "events": 0,
    "places": 0,
-   "error": null
+   "error": "chybí klíč ANTHROPIC_API_KEY (Settings → Secrets and variables → Actions)"
   },
   {
    "name": "Filharmonie Brno (Besední dům)",
    "url": "https://filharmonie-brno.cz/kompletni-program/",
    "events": 0,
    "places": 0,
-   "error": null
+   "error": "chybí klíč ANTHROPIC_API_KEY (Settings → Secrets and variables → Actions)"
+  },
+  {
+   "name": "Cabaret",
+   "url": "https://www.cabaretdespeches.com/program/?jsf=jet-engine:Události&meta=datum!date:2027.1.1-2027.1.31",
+   "events": 0,
+   "places": 0,
+   "error": "HTTPSConnectionPool(host='www.cabaretdespeches.com', port=443): Max retries exceeded with url: /program/?jsf=jet-engine:Ud%C3%A1losti&meta=datum!date:2027.1.1-2027.1.31 (Caused by ConnectTimeoutError("
   }
  ],
  "events": [],
