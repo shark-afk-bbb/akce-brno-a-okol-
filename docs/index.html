@@ -36,6 +36,9 @@ header h1{font-size:clamp(30px,5vw,46px);font-weight:800}
 .q{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .q button{color:#fff;border-color:#ffffff66}
 .q button.on{background:var(--gold);color:#1b1016;border-color:var(--gold)}
+.tagrow{align-items:center}.tagrow span{font-size:13px;font-weight:600;color:#f3d9e2;margin-right:2px}
+.tagrow button{min-height:36px;padding:0 12px;font-size:14px;border-radius:99px}
+.tagrow i{width:1px;height:24px;background:#ffffff44;margin:0 4px}
 </style>
 </head>
 <body>
@@ -51,6 +54,7 @@ header h1{font-size:clamp(30px,5vw,46px);font-weight:800}
   <label>Kategorie <select id="cat"></select></label>
   <label>Hledat <input type="search" id="q" placeholder="název, místo…"></label>
  </div>
+ <div class="q tagrow" id="tags"></div>
  <div class="q" id="quick">
   <button data-q="today">Dnes</button><button data-q="tom">Zítra</button><button data-q="wk">Víkend</button><button data-q="7">7 dní</button><button data-q="30">30 dní</button>
  </div>
@@ -70,6 +74,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,440px);gap:28px;p
 .t.open{color:var(--ok)}.t.shut{color:var(--mut)}
 .it h3{font-size:19px;margin-bottom:4px}.it h3 a{color:inherit}
 .m{font-size:14px;color:var(--mut);display:flex;flex-wrap:wrap;gap:2px 14px}
+.tg{font-size:12px;padding:0 7px;border-radius:99px;border:1px solid var(--line);color:var(--mut)}
 .chip{font-size:13px;padding:1px 8px;border-radius:99px;background:var(--pan);border:1px solid var(--line);color:var(--ink)}
 .it p{margin:6px 0 0;font-size:15px}
 .week{font-size:13px;color:var(--mut);margin-top:6px;display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:0 12px}
@@ -132,9 +137,28 @@ const km=(a,b,c,d)=>{const r=Math.PI/180,x=Math.sin((c-a)*r/2)**2+Math.cos(a*r)*
 const fmt=(s,long)=>{const d=parseD(s),t=`${d.getDate()}. ${d.getMonth()+1}.`;if(!long)return t;const w=DAYS[d.getDay()];return w[0].toUpperCase()+w.slice(1)+" "+t+" "+d.getFullYear()};
 const plural=(n,a,b,c)=>n==1?a:n>1&&n<5?b:c;
 
+const TIME=["dopoledne","přes den","večer"];
+let TAGS=["ve dvou","více lidí","s dětmi","venku","uvnitř","zdarma","aktivně","v klidu"];
 let D={events:[],places:[],sources:[]},TOWNS={},tab="ev",map=null,layer=null,circle=null;
 const pref=(()=>{try{return JSON.parse(localStorage.getItem("akce-pref")||"{}")}catch{return{}}})();
-const save=()=>{try{localStorage.setItem("akce-pref",JSON.stringify({c:$("#center").value,r:$("#rad").value,t:tab}))}catch{}};
+const sel=new Set(Array.isArray(pref.g)?pref.g:[]);
+const save=()=>{try{localStorage.setItem("akce-pref",JSON.stringify({c:$("#center").value,r:$("#rad").value,t:tab,g:[...sel]}))}catch{}};
+/* ---- značky: denní doba se počítá, ostatní přidělil Claude ---- */
+function evTime(e){if(!e.time)return[];const h=+e.time.split(":")[0],o=[];if(h<12)o.push("dopoledne");if(h>=9&&h<17)o.push("přes den");if(h>=17)o.push("večer");return o}
+function plTime(p,day){const sp=spans(p.hours?.[DK[parseD(day).getDay()]]),hit=(a,b)=>sp.some(([x,y])=>x<b&&(y||1440)>a),o=[];
+ if(hit(480,720))o.push("dopoledne");if(hit(600,1020))o.push("přes den");if(hit(1140,1440))o.push("večer");return o}
+function tagOk(own,time){
+ const t=[...sel].filter(x=>TIME.includes(x)),c=[...sel].filter(x=>!TIME.includes(x));
+ return(!t.length||t.some(x=>time.includes(x)))&&c.every(x=>(own||[]).includes(x));
+}
+const tagHtml=(own,time)=>[...time,...(own||[])].map(t=>`<span class="tg">${esc(t)}</span>`).join("");
+function drawTags(){
+ $("#tags").innerHTML=`<span>Značky:</span>`+TIME.map(b).join("")+`<i></i>`+TAGS.map(b).join("")+(sel.size?`<button data-clear="1">× zrušit</button>`:"");
+ function b(t){return`<button data-g="${esc(t)}" class="${sel.has(t)?"on":""}" aria-pressed="${sel.has(t)}">${esc(t)}</button>`}
+}
+$("#tags").onclick=e=>{const x=e.target.closest("button");if(!x)return;
+ if(x.dataset.clear)sel.clear();else{const g=x.dataset.g;sel.has(g)?sel.delete(g):sel.add(g)}
+ drawTags();save();render();};
 const today=iso(new Date());
 $("#from").value=today;$("#to").value=today;$("#rad").value=pref.r||20;
 
@@ -183,7 +207,8 @@ function renderEvents(k){
   const s=e.date_start,en=e.date_end||s;
   if(s>to||en<f)continue;if(k.cat&&e.category!=k.cat)continue;
   if(k.q&&!norm([e.title,e.town,e.venue,e.description].join(" ")).includes(k.q))continue;
-  const n=near(e,k);if(!n.ok)continue;rows.push({x:e,...n,day:s<f?f:s,en});
+  const tt=evTime(e);if(!tagOk(e.tags,tt))continue;
+  const n=near(e,k);if(!n.ok)continue;rows.push({x:e,...n,day:s<f?f:s,en,tt});
  }
  rows.sort((a,b)=>(a.day+(a.x.time||"99")).localeCompare(b.day+(b.x.time||"99"))||(a.d??999)-(b.d??999));
  $("#sum").textContent=`${rows.length} ${plural(rows.length,"akce","akce","akcí")} · ${f==to?fmt(f):fmt(f)+" – "+fmt(to)} · ${k.big?"všude":"do "+k.r+" km od "+k.cn}`;
@@ -191,7 +216,7 @@ function renderEvents(k){
  rows.forEach(({x:e,d,day,en},i)=>{
   if(day!=last){h+=`<h2 class="day">${esc(fmt(day,true))}</h2>`;last=day}
   const ttl=okUrl(e.url)?`<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.title)}</a>`:esc(e.title);
-  h+=`<article class="it" data-i="${i}"><div class="t">${esc(e.time||"—")}</div><div><h3>${ttl}</h3><div class="m"><span>${esc([e.town,e.venue].filter(Boolean).join(", ")||"místo neuvedeno")}</span>${dist(d)}${en!=e.date_start?`<span>${esc(fmt(e.date_start))} – ${esc(fmt(en))}</span>`:""}${e.price?`<span>${esc(e.price)}</span>`:""}<span class="chip">${esc(e.category||"ostatní")}</span></div>${e.description?`<p>${esc(e.description)}</p>`:""}<div class="m" style="margin-top:4px"><span>Zdroj: ${link(e.source_url,e.source)}</span></div></div></article>`;
+  h+=`<article class="it" data-i="${i}"><div class="t">${esc(e.time||"—")}</div><div><h3>${ttl}</h3><div class="m"><span>${esc([e.town,e.venue].filter(Boolean).join(", ")||"místo neuvedeno")}</span>${dist(d)}${en!=e.date_start?`<span>${esc(fmt(e.date_start))} – ${esc(fmt(en))}</span>`:""}${e.price?`<span>${esc(e.price)}</span>`:""}<span class="chip">${esc(e.category||"ostatní")}</span>${tagHtml(e.tags,evTime(e))}</div>${e.description?`<p>${esc(e.description)}</p>`:""}<div class="m" style="margin-top:4px"><span>Zdroj: ${link(e.source_url,e.source)}</span></div></div></article>`;
  });
  return{rows,h,empty:D.events.length?"V tomto termínu a okruhu nic není. Zkus delší období nebo větší okruh.":"Zatím tu nejsou žádné akce."};
 }
@@ -212,7 +237,8 @@ function renderPlaces(k){
  for(const p of D.places){
   if(k.cat&&p.category!=k.cat)continue;
   if(k.q&&!norm([p.name,p.town,p.address,p.note,p.category].join(" ")).includes(k.q))continue;
-  const n=near(p,k);if(!n.ok)continue;rows.push({x:p,...n,st:status(p,day)});
+  const tt=plTime(p,day);if(!tagOk(p.tags,tt))continue;
+  const n=near(p,k);if(!n.ok)continue;rows.push({x:p,...n,st:status(p,day),tt});
  }
  const rank=s=>s.open===true?0:s.open===null?1:2;
  rows.sort((a,b)=>rank(a.st)-rank(b.st)||a.x.category.localeCompare(b.x.category,"cs")||(a.d??999)-(b.d??999));
@@ -223,7 +249,7 @@ function renderPlaces(k){
   if(p.category!=last){h+=`<h2 class="day">${esc(p.category[0].toUpperCase()+p.category.slice(1))}</h2>`;last=p.category}
   const ttl=okUrl(p.url)?`<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.name)}</a>`:esc(p.name);
   const week=Object.keys(DSHORT).map(k2=>`<span><b>${DSHORT[k2]}</b> ${esc(p.hours?.[k2]||"—")}</span>`).join("");
-  h+=`<article class="it" data-i="${i}"><div class="t ${st.cls}" style="font-size:15px">${esc(st.txt)}<small>${esc(st.sub)}</small></div><div><h3>${ttl}</h3><div class="m"><span>${esc([p.town,p.address].filter(Boolean).join(", ")||"")}</span>${dist(d)}${p.price?`<span>${esc(p.price)}</span>`:""}</div>${p.note?`<p>${esc(p.note)}</p>`:""}${(p.closures||[]).length?`<p class="m">Mimořádně zavřeno: ${p.closures.map(c=>esc(fmt(c.from)+(c.to!=c.from?" – "+fmt(c.to):"")+(c.note?" ("+c.note+")":""))).join(", ")}</p>`:""}<div class="week">${week}</div><div class="m" style="margin-top:4px"><span>Zdroj: ${link(p.source_url,p.source)}</span></div></div></article>`;
+  h+=`<article class="it" data-i="${i}"><div class="t ${st.cls}" style="font-size:15px">${esc(st.txt)}<small>${esc(st.sub)}</small></div><div><h3>${ttl}</h3><div class="m"><span>${esc([p.town,p.address].filter(Boolean).join(", ")||"")}</span>${dist(d)}${p.price?`<span>${esc(p.price)}</span>`:""}${tagHtml(p.tags,plTime(p,day))}</div>${p.note?`<p>${esc(p.note)}</p>`:""}${(p.closures||[]).length?`<p class="m">Mimořádně zavřeno: ${p.closures.map(c=>esc(fmt(c.from)+(c.to!=c.from?" – "+fmt(c.to):"")+(c.note?" ("+c.note+")":""))).join(", ")}</p>`:""}<div class="week">${week}</div><div class="m" style="margin-top:4px"><span>Zdroj: ${link(p.source_url,p.source)}</span></div></div></article>`;
  });
  return{rows,h,empty:D.places.length?"V tomto okruhu a kategorii nic není.":"Zatím tu nejsou žádná místa. Přidej dole web bazénu, sauny, kina nebo lezecké stěny."};
 }
@@ -278,6 +304,8 @@ $("#srcs").onclick=e=>{const b=e.target.closest("button[data-u]");if(!b)return;
 /* ---- start ---- */
 Promise.all([fetch("data/events.json",{cache:"no-cache"}).then(r=>r.json()),fetch("data/towns.json").then(r=>r.json())]).then(([d,t])=>{
  TOWNS=t;D={events:d.events||[],places:d.places||[],sources:d.sources||[]};
+ if(Array.isArray(d.tags)&&d.tags.length)TAGS=d.tags;
+ [...sel].forEach(g=>{if(!TIME.includes(g)&&!TAGS.includes(g))sel.delete(g)});drawTags();
  const names=Object.keys(t).filter(k=>!k.startsWith("Brno-")).sort((a,b)=>a=="Brno"?-1:b=="Brno"?1:a.localeCompare(b,"cs"));
  $("#center").innerHTML=names.map(k=>`<option>${esc(k)}</option>`).join("");
  $("#towns").innerHTML=names.map(k=>`<option value="${esc(k)}">`).join("");
