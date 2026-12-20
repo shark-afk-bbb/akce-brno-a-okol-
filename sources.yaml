@@ -44,3 +44,6 @@ sources:
     pages: 3
     images: false
     follow_links: false
+
+  - name: "kudyznudy.cz/kalendar-akci/jihomoravsky-kraj/brno-a-okoli"
+    url: "https://www.kudyznudy.cz/kalendar-akci/jihomoravsky-kraj/brno-a-okoli?datum=2026-12-20,2028-01-31"
