@@ -23,7 +23,7 @@ import sys
 import time
 import unicodedata
 from pathlib import Path
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import requests
 import yaml
@@ -48,8 +48,13 @@ MAX_IMAGES = int(SETTINGS.get("max_images", 6))
 MAX_LINKS = int(SETTINGS.get("max_links", 4))
 MAX_DEPTH = int(SETTINGS.get("max_depth", 3))
 MAX_PAGES = int(SETTINGS.get("max_pages", 15))
+MAX_NEXT = int(SETTINGS.get("max_next_pages", 10))
 CHUNK = 20000
 
+# Značky, které přiděluje Claude (seznam se dá změnit v sources.yaml → settings.tags).
+# Denní dobu (dopoledne / přes den / večer) počítá aplikace sama z času a otvírací doby.
+DEFAULT_TAGS = ["ve dvou", "více lidí", "s dětmi", "venku", "uvnitř", "zdarma", "aktivně", "v klidu"]
+TAGS = [str(t) for t in (SETTINGS.get("tags") or DEFAULT_TAGS)]
 EVENT_CATS = ["hudba", "divadlo", "film", "výstava", "víno a gastro", "trhy", "sport",
               "pro děti", "festival", "přednáška", "ostatní"]
 PLACE_CATS = ["bazén", "sauna a wellness", "lezecká stěna", "sportovní areál", "fitness",
@@ -154,6 +159,51 @@ LINK_SKIP = re.compile(r"mailto:|tel:|javascript:|#$|login|prihlas|přihlás|gdp
                        r"\.(pdf|jpe?g|png|webp|gif|docx?|xlsx?|zip)(\?|$)", re.I)
 
 
+# ---------- stránkování (další strana výpisu) ----------
+PAGE_PARAMS = ("page", "stranka", "strana", "str", "p", "pg", "paged", "pagenum", "list", "start", "offset")
+NEXT_TEXT = re.compile(r"^(další|dalsi|následující|nasledujici|další strana|další stránka|další akce|"
+                       r"další události|zobrazit další|načíst další|next|next page|older events|"
+                       r"»|›|>|>>|→)\W*$", re.I)
+
+
+def page_number(url: str) -> int:
+    q = parse_qs(urlparse(url).query)
+    for k in PAGE_PARAMS:
+        if k in q and q[k][0].isdigit():
+            return int(q[k][0])
+    m = re.search(r"/(?:page|strana|stranka)[/-](\d+)/?$", urlparse(url).path)
+    return int(m[1]) if m else 1
+
+
+def find_next(soup: BeautifulSoup, base: str) -> str | None:
+    """Odkaz na další stranu výpisu: rel="next", tlačítko „Další“ / „»“,
+    nebo číslo o jedna vyšší než aktuální strana."""
+    host = urlparse(base).netloc
+    ok = lambda h: h.startswith("http") and urlparse(h).netloc == host and h.split("#")[0] != base.split("#")[0]
+    for t in soup.find_all(["a", "link"], rel=True, href=True):
+        rel = t.get("rel") if isinstance(t.get("rel"), list) else [t.get("rel")]
+        if "next" in [str(r).lower() for r in rel]:
+            h = urljoin(base, t["href"])
+            if ok(h):
+                return h
+    nxt = str(page_number(base) + 1)
+    by_num = None
+    for a in soup.find_all("a", href=True):
+        h = urljoin(base, a["href"])
+        if not ok(h):
+            continue
+        txt = a.get_text(" ", strip=True)
+        label = " ".join([txt, a.get("aria-label") or "", a.get("title") or ""]).strip()
+        cls = " ".join(a.get("class") or []) + " " + " ".join(a.parent.get("class") or [])
+        if NEXT_TEXT.match(txt) or re.search(r"další stran|dalsi stran|next page|^next$", label, re.I) \
+                or (re.search(r"\bnext\b|dalsi|další", cls, re.I) and not txt.isdigit()):
+            if not re.search(r"předchozí|predchozi|prev|zpět|starší|«|‹", label, re.I):
+                return h
+        if txt == nxt and page_number(h) == int(nxt):
+            by_num = by_num or h
+    return by_num
+
+
 def find_subpages(soup: BeautifulSoup, base: str, src: dict, min_score: int = 1) -> list[str]:
     """Najde na stránce odkazy jako „Akce“, „Kalendář akcí“, „Kultura“, „Otevírací doba“
     vedoucí na stejný web a vrátí nejslibnější z nich."""
@@ -164,6 +214,11 @@ def find_subpages(soup: BeautifulSoup, base: str, src: dict, min_score: int = 1)
         if not h.startswith("http") or LINK_SKIP.search(h) or h.rstrip("/") == base.split("#")[0].rstrip("/"):
             continue
         if urlparse(h).netloc.removeprefix("www.") != host:
+            continue
+        # odkazy stránkování (jiná strana téhož výpisu) řeší find_next, ne podstránky
+        if urlparse(h).path.rstrip("/") == urlparse(base).path.rstrip("/") \
+                or re.search(r"/(page|strana|stranka)[/-]\d+/?$", urlparse(h).path) \
+                or a.get_text(strip=True).isdigit():
             continue
         label = " ".join([a.get_text(" ", strip=True), a.get("title") or "", urlparse(h).path.replace("-", " ").replace("_", " ")])
         score = 3 * len(LINK_STRONG.findall(label)) + len(LINK_WEAK.findall(label))
@@ -264,6 +319,7 @@ try:
 except Exception:
     CACHE = {}
 USED: set[str] = set()
+CLAUDE_ERRORS: list[str] = []  # chyby Clauda během aktuálního zdroje – ukážou se v aplikaci
 EMPTY = {"events": [], "places": []}
 
 
@@ -278,10 +334,10 @@ Zdroj: {src['name']} ({src.get('url') or 'soubor'}). Podklad: {what}.
 Vrať POUZE JSON objekt (žádný další text) {{"events":[...],"places":[...]}}.
 
 events = konkrétní akce s datem. Objekt:
-{{"title":"název","date_start":"YYYY-MM-DD","date_end":"YYYY-MM-DD nebo null","time":"HH:MM nebo null","town":"obec","venue":"místo konání nebo null","lat":číslo nebo null,"lon":číslo nebo null,"category":"jedna z: {', '.join(EVENT_CATS)}","description":"max 160 znaků česky","url":"odkaz na detail, pokud je v textu v hranatých závorkách, jinak null","price":"vstupné nebo null"}}
+{{"title":"název","date_start":"YYYY-MM-DD","date_end":"YYYY-MM-DD nebo null","time":"HH:MM nebo null","town":"obec","venue":"místo konání nebo null","lat":číslo nebo null,"lon":číslo nebo null,"category":"jedna z: {', '.join(EVENT_CATS)}","description":"max 160 znaků česky","url":"odkaz na detail, pokud je v textu v hranatých závorkách, jinak null","price":"vstupné nebo null","tags":["značky ze seznamu"]}}
 
 places = zařízení s otvírací dobou (bazén, sauna, lezecká stěna, sportovní areál, kino, zábavní park, muzeum…). Uveď místo JEN když podklad uvádí jeho otvírací dobu. Objekt:
-{{"name":"název","category":"jedna z: {', '.join(PLACE_CATS)}","town":"obec","address":"adresa nebo null","lat":číslo nebo null,"lon":číslo nebo null,"hours":{{"po":"9:00–21:00","ut":"…","st":"…","ct":"…","pa":"…","so":"…","ne":"…"}},"closures":[{{"from":"YYYY-MM-DD","to":"YYYY-MM-DD","note":"důvod"}}],"note":"max 160 znaků: co tam jde dělat, omezení, sezóna","price":"stručně ceny nebo null","url":"odkaz nebo null"}}
+{{"name":"název","category":"jedna z: {', '.join(PLACE_CATS)}","town":"obec","address":"adresa nebo null","lat":číslo nebo null,"lon":číslo nebo null,"hours":{{"po":"9:00–21:00","ut":"…","st":"…","ct":"…","pa":"…","so":"…","ne":"…"}},"closures":[{{"from":"YYYY-MM-DD","to":"YYYY-MM-DD","note":"důvod"}}],"note":"max 160 znaků: co tam jde dělat, omezení, sezóna","price":"stručně ceny nebo null","url":"odkaz nebo null","tags":["značky ze seznamu"]}}
 V hours použij "zavřeno" pro zavřený den, víc časových úseků odděl čárkou, neznámý den dej null.
 
 Jak určit datum (důležité):
@@ -289,17 +345,22 @@ Jak určit datum (důležité):
 - Chybí-li rok, vezmi ho z názvu souboru, textu odkazu nebo data zveřejnění; jinak použij nejbližší budoucí výskyt vůči dnešku. Sedí-li uvedený den v týdnu jen k jednomu roku, použij ten.
 - Je-li uveden jen den v týdnu („každou středu“, „v pátek“), rozepiš nejbližší termíny jen tehdy, když je jasné období (měsíc, sezóna); jinak akci vynech.
 - Vícedenní akce má date_start a date_end. Datum, které jen tipuješ, nepiš – takovou akci vynech.
+Značky (tags): ke každé akci i místu vyber VŠECHNY sedící z tohoto seznamu a žádné jiné: {', '.join(TAGS)}.
+Význam: „ve dvou“ = hodí se pro pár (rande, výlet ve dvou); „více lidí“ = vhodné pro partu či skupinu (hry, festival, bowling); „s dětmi“ = vhodné i pro děti; „venku“ / „uvnitř“ podle toho, kde se koná; „zdarma“ jen když je výslovně vstup zdarma; „aktivně“ = sport a pohyb; „v klidu“ = odpočinek, wellness, výstava, koncert vážné hudby. Když si nejsi jistý, značku nedávej.
+
 Další pravidla: lat/lon jsou přibližné souřadnice místa či obce (WGS84). {town_rule} Brněnské městské části piš jako town (např. Brno-Líšeň). Opakované akce rozepiš do jednotlivých termínů (nejvýš 20 na akci), u kina každé promítání (nejvýš 60 celkem). Nic si nevymýšlej; čti pozorně i text na obrázcích a plakátech. Když nic nenajdeš, vrať {{"events":[],"places":[]}}."""
 
 
 def ask(blocks: list[dict], what: str, src: dict, material: bytes, context: str = "") -> dict:
-    key = hashlib.sha256(MODEL.encode() + str(src.get("town")).encode() + context.encode() + material).hexdigest()[:24]
+    key = hashlib.sha256(MODEL.encode() + str(src.get("town")).encode() + ",".join(TAGS).encode()
+                         + context.encode() + material).hexdigest()[:24]
     USED.add(key)
     if key in CACHE:
         return CACHE[key]["r"]
     c = claude()
     if c is None:
         log("   ! chybí ANTHROPIC_API_KEY – obsah nejde přečíst")
+        CLAUDE_ERRORS.append("chybí klíč ANTHROPIC_API_KEY (Settings → Secrets and variables → Actions)")
         return dict(events=[], places=[])
     log(f"   Claude čte: {what}")
     msg = None
@@ -309,7 +370,17 @@ def ask(blocks: list[dict], what: str, src: dict, material: bytes, context: str 
                 "role": "user", "content": blocks + [{"type": "text", "text": prompt_for(what, src, context)}]}])
             break
         except Exception as e:
-            log(f"   ! Claude chyba: {str(e)[:200]}")
+            log(f"   ! Claude chyba: {str(e)[:300]}")
+            em = str(e)
+            if "credit balance" in em.lower():
+                em = "na účtu console.anthropic.com došel kredit (Billing)"
+            elif getattr(e, "status_code", 0) == 401 or "authentication" in em.lower():
+                em = "klíč ANTHROPIC_API_KEY je neplatný – vytvoř nový"
+            elif "model" in em.lower() and getattr(e, "status_code", 0) == 404:
+                em = f"model {MODEL} neexistuje – změň settings.model v sources.yaml"
+            CLAUDE_ERRORS.append("Claude: " + em[:160])
+            if getattr(e, "status_code", 0) in (401, 403):
+                break
             if getattr(e, "status_code", 500) == 400:
                 break
             time.sleep(10 * (attempt + 1))
@@ -380,6 +451,11 @@ def src_url(src):
     return (src.get("url") or "").replace("{page}", "1") or None
 
 
+def clean_tags(t) -> list[str]:
+    t = t if isinstance(t, list) else []
+    return [x for x in TAGS if x in t]
+
+
 def clean_event(e: dict, src: dict) -> dict | None:
     title = str(e.get("title") or "").strip()
     ds = str(e.get("date_start") or "")
@@ -401,7 +477,8 @@ def clean_event(e: dict, src: dict) -> dict | None:
             "category": e.get("category") if e.get("category") in EVENT_CATS else "ostatní",
             "description": str(e["description"])[:240] if e.get("description") else None,
             "url": url if isinstance(url, str) and url.startswith("http") else None,
-            "price": e.get("price") or None, "source": src["name"], "source_url": src_url(src)}
+            "price": e.get("price") or None, "tags": clean_tags(e.get("tags")),
+            "source": src["name"], "source_url": src_url(src)}
 
 
 def clean_place(p: dict, src: dict) -> dict | None:
@@ -424,6 +501,7 @@ def clean_place(p: dict, src: dict) -> dict | None:
             "town": town, "address": p.get("address") or None, "lat": lat, "lon": lon,
             "hours": hours, "closures": closures,
             "note": str(p["note"])[:240] if p.get("note") else None, "price": p.get("price") or None,
+            "tags": clean_tags(p.get("tags")),
             "url": url if isinstance(url, str) and url.startswith("http") else src_url(src),
             "source": src["name"], "source_url": src_url(src)}
 
@@ -455,7 +533,7 @@ def file_context(file_url: str, r: requests.Response, page_url: str = "", page_t
     return "; ".join(parts)
 
 
-def read_page(url: str, src: dict, depth: int, seen: set) -> tuple[dict, list[str]]:
+def read_page(url: str, src: dict, depth: int, seen: set) -> tuple[dict, list[str], str | None]:
     """Přečte jednu stránku (i s jejími PDF a plakáty). Vrátí nalezené akce/místa
     a odkazy typu „Akce“ / „Kalendář akcí“, kam se dá jít dál."""
     out = dict(events=[], places=[])
@@ -463,9 +541,9 @@ def read_page(url: str, src: dict, depth: int, seen: set) -> tuple[dict, list[st
     k = kind_of(r.content, r.headers.get("content-type", ""), url)
     name = urlparse(url).path.rsplit("/", 1)[-1] or url
     if k == "pdf":
-        return read_pdf(r.content, src, name, file_context(url, r)), []
+        return read_pdf(r.content, src, name, file_context(url, r)), [], None
     if k == "image":
-        return read_image(r.content, src, name, file_context(url, r)), []
+        return read_image(r.content, src, name, file_context(url, r)), [], None
     if not r.encoding or r.encoding.lower() == "iso-8859-1":
         r.encoding = r.apparent_encoding
     soup = BeautifulSoup(r.text, "html.parser")
@@ -478,6 +556,8 @@ def read_page(url: str, src: dict, depth: int, seen: set) -> tuple[dict, list[st
     follow = src.get("follow_links", True) and depth < int(src.get("max_depth", MAX_DEPTH))
     # na hlubších úrovních jen silné odkazy (akce, kalendář, pozvánky…), ať se web neprochází celý
     subs = find_subpages(soup, url, src, min_score=1 if depth == 0 else 3) if follow else []
+    # další strana výpisu – hledat dřív, než html_text upraví odkazy
+    nxt = find_next(soup, url) if src.get("pagination", True) and "{page}" not in (src.get("url") or "") else None
     text = html_text(soup, url)
     if len(out["events"]) < 3 and len(text) > 80:
         merge(out, read_text(text, src, "text stránky" if depth == 0 else f"podstránka {name}"))
@@ -495,7 +575,7 @@ def read_page(url: str, src: dict, depth: int, seen: set) -> tuple[dict, list[st
             log(f"   ! obrázek {i}: {e}")
     if len(out["events"]) >= 5 and src.get("follow_links") is not True:
         subs = []  # stránka sama je kalendář akcí – dál netřeba
-    return out, subs
+    return out, subs, nxt
 
 
 def from_url(url: str, src: dict) -> dict:
@@ -505,20 +585,34 @@ def from_url(url: str, src: dict) -> dict:
     seen = {url.rstrip("/")}
     queue = [(url, 0)]
     budget = int(src.get("max_pages", MAX_PAGES))
+    next_left = int(src.get("max_next_pages", MAX_NEXT))
+    today = TODAY.isoformat()
     while queue and budget > 0:
-        u, depth = queue.pop(0)
-        budget -= 1
-        if depth:
-            log(f"   {'  ' * depth}↳ úroveň {depth}: {u}")
+        u, depth, *pg = queue.pop(0)
+        if pg:  # další strana výpisu – nepočítá se do max_pages, má vlastní limit
+            log(f"   {'  ' * depth}→ strana {pg[0]}: {u}")
             time.sleep(1.5)
+        else:
+            budget -= 1
+            if depth:
+                log(f"   {'  ' * depth}↳ úroveň {depth}: {u}")
+                time.sleep(1.5)
         try:
-            found, subs = read_page(u, src, depth, seen)
+            found, subs, nxt = read_page(u, src, depth, seen)
         except Exception as e:
-            if depth == 0:
+            if depth == 0 and not pg:
                 raise
             log(f"   ! {u}: {e}")
             continue
         merge(out, found)
+        # na další stranu jen když tahle strana měla budoucí akce (jinak jde o archiv)
+        future = any(str(e.get("date_end") or e.get("date_start") or "") >= today for e in found["events"])
+        if nxt and next_left > 0 and (future or found["places"]) and nxt.rstrip("/") not in seen:
+            next_left -= 1
+            seen.add(nxt.rstrip("/"))
+            queue.insert(0, (nxt, depth, (pg[0] if pg else 1) + 1))
+        elif nxt and next_left == 0:
+            log(f"   (dosažen limit {src.get('max_next_pages', MAX_NEXT)} dalších stran)")
         for s in subs:
             if s.rstrip("/") not in seen:
                 seen.add(s.rstrip("/"))
@@ -559,11 +653,14 @@ def main():
     events, places, report = [], [], []
     for src in srcs:
         log(f"\n== {src['name']}")
+        CLAUDE_ERRORS.clear()
         try:
             raw = run_source(src)
             ev = [x for x in (clean_event(e, src) for e in raw["events"]) if x]
             pl = [x for x in (clean_place(p, src) for p in raw["places"]) if x]
-            err = None
+            err = CLAUDE_ERRORS[0] if CLAUDE_ERRORS else None
+            if not ev and not pl and not err:
+                err = "nic nenalezeno – web možná akce dokresluje JavaScriptem; zkus adresu PDF nebo jinou stránku"
         except Exception as e:
             log(f"   ! zdroj selhal: {e} – ponechávám data z minula")
             ev = [x for x in old.get("events", []) if x.get("source") == src["name"]
@@ -580,7 +677,7 @@ def main():
                     key=lambda e: (e["date_start"], e["time"] or "99", e["title"]))
     places = sorted({p["id"]: p for p in places}.values(), key=lambda p: (p["category"], p["name"]))
     OUT.write_text(json.dumps({"updated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-                               "sources": report, "events": events, "places": places},
+                               "tags": TAGS, "sources": report, "events": events, "places": places},
                               ensure_ascii=False, indent=1), encoding="utf-8")
     CACHE_FILE.write_text(json.dumps({k: v for k, v in CACHE.items() if k in USED}, ensure_ascii=False),
                           encoding="utf-8")
