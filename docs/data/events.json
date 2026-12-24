@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-23T05:03:43+00:00",
+ "updated": "2026-12-24T05:05:20+00:00",
  "tags": [
   "ve dvou",
   "více lidí",
@@ -28,7 +28,7 @@
   {
    "name": "kudyznudy.cz/kalendar-akci/jihomoravsky-kraj/brno-a-okoli",
    "url": "https://www.kudyznudy.cz/kalendar-akci/jihomoravsky-kraj/brno-a-okoli?datum=2026-12-20,2028-01-31",
-   "events": 1,
+   "events": 0,
    "places": 0,
    "error": "chybí oprávnění „models: read“ v .github/workflows/update.yml (permissions) nebo GITHUB_TOKEN v env"
   },
@@ -47,25 +47,6 @@
    "error": "chybí oprávnění „models: read“ v .github/workflows/update.yml (permissions) nebo GITHUB_TOKEN v env"
   }
  ],
- "events": [
-  {
-   "id": "da2925e16030",
-   "title": "Ostravské Vánoce 2026 – trhy, kulturní i sportovní vánoční akce",
-   "date_start": "2026-11-21",
-   "date_end": "2027-01-05",
-   "time": "00:00",
-   "town": "Ostrava",
-   "venue": "Masarykovo náměstí",
-   "lat": null,
-   "lon": null,
-   "category": "ostatní",
-   "description": "Letošní Ostravské Vánoce vás budou bavit. Těšit se můžete na desítky bodů kulturního i doprovodného programu, vánoční kluziště, vyhlídkové kolo, trhy, divadla i koncerty. Ostravské Vánoce budou opět na několika místech v centru města.",
-   "url": null,
-   "price": null,
-   "tags": [],
-   "source": "kudyznudy.cz/kalendar-akci/jihomoravsky-kraj/brno-a-okoli",
-   "source_url": "https://www.kudyznudy.cz/kalendar-akci/jihomoravsky-kraj/brno-a-okoli?datum=2026-12-20,2028-01-31"
-  }
- ],
+ "events": [],
  "places": []
 }
