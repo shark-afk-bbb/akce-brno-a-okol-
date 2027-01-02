@@ -1,5 +1,5 @@
 {
- "updated": "2027-01-01T05:12:33+00:00",
+ "updated": "2027-01-02T04:59:32+00:00",
  "tags": [
   "ve dvou",
   "více lidí",
@@ -44,7 +44,7 @@
    "url": "https://www.cabaretdespeches.com/program/?jsf=jet-engine:Události&meta=datum!date:2027.1.1-2027.1.31",
    "events": 0,
    "places": 0,
-   "error": "chybí oprávnění „models: read“ v .github/workflows/update.yml (permissions) nebo GITHUB_TOKEN v env"
+   "error": "HTTPSConnectionPool(host='www.cabaretdespeches.com', port=443): Max retries exceeded with url: /program/?jsf=jet-engine:Ud%C3%A1losti&meta=datum!date:2027.1.1-2027.1.31 (Caused by ConnectTimeoutError("
   }
  ],
  "events": [],
